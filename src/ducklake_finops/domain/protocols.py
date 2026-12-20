@@ -5,6 +5,11 @@ from typing import Protocol
 from ducklake_finops.domain.models import (
     BenchmarkReport,
     ChangeFeedRow,
+    ContractValidationResult,
+    HealthReport,
+    IsolationOutcome,
+    LifecycleOutcome,
+    QuarantinedEvent,
     ScenarioResult,
     SnapshotRecord,
     TableFileStats,
@@ -29,11 +34,24 @@ class LedgerDataGenerator(Protocol):
     ) -> list[UsageEvent]: ...
 
 
+class ContractValidator(Protocol):
+    """Validates candidate billing events against enterprise data contracts."""
+
+    def validate_batch(
+        self,
+        events: list[UsageEvent],
+        existing_event_ids: set[int],
+    ) -> ContractValidationResult: ...
+
+
 class LakehouseCatalog(Protocol):
     """Lifecycle and basic inspection for a DuckLake catalog."""
 
     @property
     def duckdb_version(self) -> str: ...
+
+    @property
+    def catalog_backend(self) -> str: ...
 
     @property
     def catalog_name(self) -> str: ...
@@ -55,23 +73,25 @@ class LakehouseCatalog(Protocol):
 
     def total_usage_cost(self) -> float: ...
 
+    def existing_event_ids(self) -> set[int]: ...
+
+    def count_quarantined_rows(self) -> int: ...
+
     def get_team_budgets(self) -> list[TeamBudget]: ...
+
+    def health_check(self) -> HealthReport: ...
 
     def close(self) -> None: ...
 
 
 class TransactionalWriter(Protocol):
-    """Multi-table ACID write and rollback operations."""
+    """Multi-table ACID write, quarantine routing, and atomic rollback."""
 
-    def commit_usage_and_budget_batch(
-        self,
-        events: list[UsageEvent],
-    ) -> int: ...
+    def commit_usage_and_budget_batch(self, events: list[UsageEvent]) -> int: ...
 
-    def attempt_atomic_batch_with_validation(
-        self,
-        events: list[UsageEvent],
-    ) -> bool: ...
+    def record_quarantined_events(self, events: list[QuarantinedEvent]) -> int: ...
+
+    def attempt_atomic_batch_with_validation(self, events: list[UsageEvent]) -> bool: ...
 
 
 class TimeTravelReader(Protocol):
@@ -95,9 +115,9 @@ class TimeTravelReader(Protocol):
 
 
 class SchemaManager(Protocol):
-    """Zero-rewrite schema evolution and historical schema inspection."""
+    """Zero-rewrite schema evolution (ADD COLUMN and RENAME COLUMN)."""
 
-    def add_cost_center_column(self) -> int: ...
+    def add_and_rename_cost_center_column(self) -> tuple[int, int]: ...
 
     def insert_tagged_events(
         self,
@@ -112,18 +132,44 @@ class SchemaManager(Protocol):
     def count_null_and_tagged_cost_centers(self) -> tuple[int, int]: ...
 
 
-class CompactionManager(Protocol):
-    """Small-file micro-batch appends, metadata inspection, and file compaction."""
+class InliningManager(Protocol):
+    """Partitioning, sorting, data inlining, and explicit flush to Parquet."""
 
-    def append_micro_batches(
+    def configure_partitioning_and_sorting(self) -> None: ...
+
+    def append_inlined_micro_batches(
         self,
         batches: list[list[UsageEvent]],
         cost_centers: dict[str, str],
-    ) -> int: ...
+    ) -> tuple[int, int]: ...
+
+    def flush_inlined_data(self) -> int: ...
 
     def table_file_stats(self, table_name: str) -> TableFileStats: ...
 
-    def merge_adjacent_files(self) -> None: ...
+    def count_partition_directories(self) -> int: ...
+
+
+class LifecycleManager(Protocol):
+    """Delete-file rewrite, adjacent-file merge, snapshot expiration, and cleanup."""
+
+    def run_full_storage_lifecycle(
+        self,
+        *,
+        keep_recent_snapshots: int = 8,
+    ) -> LifecycleOutcome: ...
+
+    def table_file_stats(self, table_name: str) -> TableFileStats: ...
+
+
+class IsolationVerifier(Protocol):
+    """Verifies READ_ONLY snapshot-pinned isolation alongside live writer commits."""
+
+    def verify_concurrent_snapshot_isolation(
+        self,
+        new_events: list[UsageEvent],
+        cost_centers: dict[str, str],
+    ) -> IsolationOutcome: ...
 
 
 class Scenario(Protocol):
@@ -139,6 +185,8 @@ class Scenario(Protocol):
 
 
 class ReportRenderer(Protocol):
-    """Renders a completed BenchmarkReport to a human-readable destination."""
+    """Renders completed reports to a human-readable destination."""
 
     def render(self, report: BenchmarkReport) -> None: ...
+
+    def render_health(self, report: HealthReport) -> None: ...

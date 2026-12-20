@@ -10,3 +10,8 @@ build/
 *.ducklake
 *.ducklake.wal
 .DS_Store
+.mypy_cache/
+.coverage
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

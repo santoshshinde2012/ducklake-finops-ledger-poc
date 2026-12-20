@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import shutil
-from pathlib import Path
 
 from ducklake_finops.catalog.ducklake_store import DuckLakeStore
+from ducklake_finops.config import LedgerConfig
+from ducklake_finops.contracts.validator import FinOpsContractValidator
 from ducklake_finops.data.generator import SyntheticFinOpsGenerator
+from ducklake_finops.observability.logging import StructuredLogger
 from ducklake_finops.reporting.console_renderer import RichConsoleRenderer
-from ducklake_finops.reporting.json_exporter import JsonReportExporter
+from ducklake_finops.reporting.manifest_exporter import ManifestExporter
 from ducklake_finops.runner import LedgerBenchmarkRunner
 from ducklake_finops.scenarios.acid_rollback import AcidRollbackScenario
-from ducklake_finops.scenarios.compaction import MetadataCompactionScenario
+from ducklake_finops.scenarios.isolation_concurrency import IsolationConcurrencyScenario
+from ducklake_finops.scenarios.lifecycle_compaction import LifecycleCompactionScenario
+from ducklake_finops.scenarios.partitioning_inlining import PartitioningInliningScenario
 from ducklake_finops.scenarios.schema_evolution import SchemaEvolutionScenario
 from ducklake_finops.scenarios.time_travel_cdf import TimeTravelCdfScenario
 
@@ -17,24 +21,31 @@ from ducklake_finops.scenarios.time_travel_cdf import TimeTravelCdfScenario
 class ApplicationContainer:
     """Composition root wiring concrete implementations to narrow protocols."""
 
-    def __init__(self, work_dir: Path, reset: bool = True) -> None:
-        self._work_dir = work_dir
-        if reset and work_dir.exists():
-            shutil.rmtree(work_dir)
-        work_dir.mkdir(parents=True, exist_ok=True)
+    def __init__(
+        self,
+        config: LedgerConfig,
+        *,
+        reset: bool = True,
+        read_only: bool = False,
+    ) -> None:
+        self.config = config
+        if reset and not read_only and config.work_dir.exists():
+            shutil.rmtree(config.work_dir)
+        if not read_only:
+            config.work_dir.mkdir(parents=True, exist_ok=True)
 
-        self.store = DuckLakeStore(
-            metadata_path=work_dir / "finops_catalog.ducklake",
-            data_path=work_dir / "parquet_data",
-        )
+        self.logger = StructuredLogger(enabled=config.json_logs)
+        self.store = DuckLakeStore(config=config, read_only=read_only)
         self.generator = SyntheticFinOpsGenerator()
+        self.validator = FinOpsContractValidator()
         self.renderer = RichConsoleRenderer()
-        self.json_exporter = JsonReportExporter()
+        self.manifest_exporter = ManifestExporter()
 
         scenarios = (
             AcidRollbackScenario(
                 catalog=self.store,
                 writer=self.store,
+                validator=self.validator,
                 generator=self.generator,
             ),
             TimeTravelCdfScenario(
@@ -47,17 +58,25 @@ class ApplicationContainer:
                 schema_mgr=self.store,
                 generator=self.generator,
             ),
-            MetadataCompactionScenario(
-                catalog=self.store,
-                compaction=self.store,
+            PartitioningInliningScenario(
+                inlining=self.store,
+                generator=self.generator,
+            ),
+            LifecycleCompactionScenario(
+                lifecycle=self.store,
+                keep_recent_snapshots=config.expire_keep_recent_snapshots,
+            ),
+            IsolationConcurrencyScenario(
+                verifier=self.store,
                 generator=self.generator,
             ),
         )
         self.runner = LedgerBenchmarkRunner(
             catalog=self.store,
-            compaction=self.store,
+            lifecycle=self.store,
             generator=self.generator,
             scenarios=scenarios,
+            logger=self.logger,
         )
 
     def close(self) -> None:

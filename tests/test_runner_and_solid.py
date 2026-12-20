@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from ducklake_finops.domain.models import (
+    HealthReport,
+    LifecycleOutcome,
     ScenarioResult,
     SnapshotRecord,
     TableFileStats,
@@ -25,6 +27,7 @@ class _StubGenerator:
 
 class _StubCatalog:
     duckdb_version = "stub-2.0"
+    catalog_backend = "sqlite"
     catalog_name = "stub_lake"
     schema_name = "stub_finops"
 
@@ -47,21 +50,27 @@ class _StubCatalog:
     def total_usage_cost(self) -> float:
         return 10.0
 
+    def existing_event_ids(self) -> set[int]:
+        return {1}
+
+    def count_quarantined_rows(self) -> int:
+        return 0
+
     def get_team_budgets(self) -> list[TeamBudget]:
         return [TeamBudget("platform", 1000.0, 10.0, "tier-1")]
 
-    def append_micro_batches(
-        self, batches: list[list[UsageEvent]], cost_centers: dict[str, str]
-    ) -> int:
-        return 1
+    def health_check(self) -> HealthReport:
+        return HealthReport(
+            True, "stub-2.0", "sqlite", "stub_lake", "stub_finops", 2, 1, 1, 0, 0, 1, 10.0
+        )
+
+    def run_full_storage_lifecycle(self, *, keep_recent_snapshots: int = 8) -> LifecycleOutcome:
+        return LifecycleOutcome(1, 0, 0, 1, 0, 0, 0, 1, 10.0)
 
     def table_file_stats(self, table_name: str) -> TableFileStats:
         return TableFileStats(
             table_name, file_count=1, delete_file_count=0, row_count=1, total_cost_usd=10.0
         )
-
-    def merge_adjacent_files(self) -> None:
-        return None
 
     def close(self) -> None:
         return None
@@ -87,7 +96,7 @@ def test_runner_depends_only_on_protocols_and_is_open_for_extension() -> None:
     stub = _StubCatalog()
     runner = LedgerBenchmarkRunner(
         catalog=stub,
-        compaction=stub,
+        lifecycle=stub,
         generator=_StubGenerator(),
         scenarios=(_CustomExtensionScenario(),),
     )

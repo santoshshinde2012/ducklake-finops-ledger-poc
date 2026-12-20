@@ -1,17 +1,27 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from rich.console import Console
 
-from ducklake_finops.domain.models import BenchmarkReport, ScenarioResult, TableFileStats
+from ducklake_finops.domain.models import (
+    BenchmarkReport,
+    HealthReport,
+    LifecycleOutcome,
+    ScenarioResult,
+    TableFileStats,
+)
+from ducklake_finops.observability.logging import StructuredLogger
 from ducklake_finops.reporting.console_renderer import RichConsoleRenderer
-from ducklake_finops.reporting.json_exporter import JsonReportExporter
+from ducklake_finops.reporting.manifest_exporter import ManifestExporter
 
 
 def _sample_report(passed: bool = True) -> BenchmarkReport:
     return BenchmarkReport(
+        correlation_id="abc123def456",
         duckdb_version="2.0.1",
+        catalog_backend="sqlite",
         catalog_name="lake",
         schema_name="finops",
         results=(
@@ -27,25 +37,53 @@ def _sample_report(passed: bool = True) -> BenchmarkReport:
         snapshot_count=5,
         final_usage_stats=TableFileStats("usage_events", 1, 0, 10, 42.5),
         final_budget_rows=4,
+        final_quarantined_rows=3,
     )
 
 
-def test_console_renderer_outputs_summary_without_error() -> None:
+def _sample_health() -> HealthReport:
+    return HealthReport(
+        healthy=True,
+        duckdb_version="2.0.1",
+        catalog_backend="sqlite",
+        catalog_name="lake",
+        schema_name="finops",
+        snapshot_count=5,
+        usage_rows=10,
+        usage_files=1,
+        usage_delete_files=0,
+        quarantined_rows=3,
+        budget_rows=4,
+        total_spend_usd=42.5,
+    )
+
+
+def test_console_renderer_renders_benchmark_health_and_maintenance() -> None:
     console = Console(record=True, width=112)
     renderer = RichConsoleRenderer(console=console)
     renderer.render(_sample_report(passed=True))
+    renderer.render_health(_sample_health())
+    renderer.render_maintenance(LifecycleOutcome(4, 1, 1, 1, 0, 2, 3, 10, 42.5))
     output = " ".join(console.export_text().split())
     assert "ALL SCENARIOS PASSED" in output
-    assert "01-sample" in output
+    assert "HEALTHY" in output
+    assert "Storage Maintenance Summary" in output
 
 
-def test_benchmark_report_all_passed_flag_reflects_failures() -> None:
+def test_benchmark_report_all_passed_flag_and_structured_logger() -> None:
     assert _sample_report(passed=True).all_passed is True
     assert _sample_report(passed=False).all_passed is False
+    logger = StructuredLogger(correlation_id="corr-01", enabled=False)
+    rec = logger.emit("test.event", rows=10)
+    assert rec["correlation_id"] == "corr-01"
+    assert rec["rows"] == 10
 
 
-def test_json_exporter_writes_expected_keys(tmp_path: Path) -> None:
-    out = JsonReportExporter().export(_sample_report(passed=True), tmp_path / "out.json")
-    text = out.read_text(encoding="utf-8")
-    assert '"all_passed": true' in text
-    assert '"duckdb_version": "2.0.1"' in text
+def test_manifest_exporter_writes_valid_json(tmp_path: Path) -> None:
+    out = ManifestExporter().export(
+        _sample_report(), _sample_health(), tmp_path / "run_manifest.json"
+    )
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == "1.0"
+    assert payload["all_passed"] is True
+    assert payload["health"]["healthy"] is True

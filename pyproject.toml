@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ducklake-finops-ledger-poc"
-version = "0.1.0"
-description = "End-to-end DuckLake 1.1 lakehouse POC on a cloud FinOps billing ledger: ACID multi-table rollback, time travel, change data feed, schema evolution, and file compaction."
+version = "1.0.0"
+description = "Enterprise DuckLake 1.1 lakehouse POC on a cloud FinOps billing ledger: data contracts, quarantine, ACID multi-table rollback, time travel, CDF, schema evolution, partitioning/inlining, storage lifecycle, and concurrent snapshot isolation."
 requires-python = ">=3.11"
 dependencies = [
     "duckdb>=2.0.0",
@@ -15,7 +15,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
+    "pytest-cov>=5.0.0",
     "ruff>=0.6.0",
+    "mypy>=1.11.0",
     "cairosvg>=2.7.0",
 ]
 
@@ -35,3 +37,14 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_configs = true
+warn_unreachable = true
+disallow_any_generics = true
+
+[[tool.mypy.overrides]]
+module = ["cairosvg", "duckdb", "duckdb.*"]
+ignore_missing_imports = true

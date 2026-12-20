@@ -18,6 +18,26 @@ class UsageEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class QuarantinedEvent:
+    """Invalid billing event routed to the dead-letter quarantine table."""
+
+    event_id: int
+    team: str
+    service: str
+    cost_usd: float
+    reason_code: str
+    reason_detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class ContractValidationResult:
+    """Result of pre-commit FinOps data contract validation."""
+
+    valid_events: tuple[UsageEvent, ...]
+    quarantined_events: tuple[QuarantinedEvent, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class TeamBudget:
     """Budget cap and tracked spend for one engineering team."""
 
@@ -59,6 +79,55 @@ class ChangeFeedRow:
 
 
 @dataclass(frozen=True, slots=True)
+class LifecycleOutcome:
+    """Verified metrics from storage rewrite, merge, expiration, and cleanup."""
+
+    files_before: int
+    delete_files_before: int
+    files_rewritten: int
+    files_after_merge: int
+    delete_files_after: int
+    snapshots_expired: int
+    old_files_cleaned: int
+    rows_preserved: int
+    total_cost_usd: float
+
+
+@dataclass(frozen=True, slots=True)
+class IsolationOutcome:
+    """Verified metrics from concurrent writer and READ_ONLY snapshot reader."""
+
+    pinned_snapshot: int
+    pinned_rows_before_write: int
+    pinned_cost_before_write: float
+    writer_rows_after_commit: int
+    writer_cost_after_commit: float
+    pinned_rows_after_write: int
+    pinned_cost_after_write: float
+    fresh_reader_rows: int
+    fresh_reader_cost: float
+    read_only_write_blocked: bool
+
+
+@dataclass(frozen=True, slots=True)
+class HealthReport:
+    """Operational health check summary for an existing DuckLake catalog."""
+
+    healthy: bool
+    duckdb_version: str
+    catalog_backend: str
+    catalog_name: str
+    schema_name: str
+    snapshot_count: int
+    usage_rows: int
+    usage_files: int
+    usage_delete_files: int
+    quarantined_rows: int
+    budget_rows: int
+    total_spend_usd: float
+
+
+@dataclass(frozen=True, slots=True)
 class ScenarioResult:
     """Structured outcome of a single verified DuckLake scenario."""
 
@@ -74,13 +143,16 @@ class ScenarioResult:
 class BenchmarkReport:
     """Aggregated result across all scenarios plus final catalog state."""
 
+    correlation_id: str
     duckdb_version: str
+    catalog_backend: str
     catalog_name: str
     schema_name: str
     results: tuple[ScenarioResult, ...]
     snapshot_count: int
     final_usage_stats: TableFileStats
     final_budget_rows: int
+    final_quarantined_rows: int
 
     @property
     def all_passed(self) -> bool:
