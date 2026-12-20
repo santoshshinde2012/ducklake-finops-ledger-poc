@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ducklake-finops-ledger-poc"
+version = "0.1.0"
+description = "End-to-end DuckLake 1.1 lakehouse POC on a cloud FinOps billing ledger: ACID multi-table rollback, time travel, change data feed, schema evolution, and file compaction."
+requires-python = ">=3.11"
+dependencies = [
+    "duckdb>=2.0.0",
+    "rich>=13.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+    "cairosvg>=2.7.0",
+]
+
+[project.scripts]
+ducklake-finops = "ducklake_finops.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM"]
