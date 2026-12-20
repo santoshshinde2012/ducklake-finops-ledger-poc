@@ -3,6 +3,7 @@ from __future__ import annotations
 import shutil
 
 from ducklake_finops.catalog.ducklake_store import DuckLakeStore
+from ducklake_finops.catalog.retry import ExponentialBackoffRetryPolicy
 from ducklake_finops.config import LedgerConfig
 from ducklake_finops.contracts.validator import FinOpsContractValidator
 from ducklake_finops.data.generator import SyntheticFinOpsGenerator
@@ -14,6 +15,8 @@ from ducklake_finops.scenarios.acid_rollback import AcidRollbackScenario
 from ducklake_finops.scenarios.isolation_concurrency import IsolationConcurrencyScenario
 from ducklake_finops.scenarios.lifecycle_compaction import LifecycleCompactionScenario
 from ducklake_finops.scenarios.partitioning_inlining import PartitioningInliningScenario
+from ducklake_finops.scenarios.replay_adjustments import ReplayAdjustmentsScenario
+from ducklake_finops.scenarios.resilience_pruning import ResiliencePruningScenario
 from ducklake_finops.scenarios.schema_evolution import SchemaEvolutionScenario
 from ducklake_finops.scenarios.time_travel_cdf import TimeTravelCdfScenario
 
@@ -36,6 +39,7 @@ class ApplicationContainer:
 
         self.logger = StructuredLogger(enabled=config.json_logs)
         self.store = DuckLakeStore(config=config, read_only=read_only)
+        self.retry_policy = ExponentialBackoffRetryPolicy()
         self.generator = SyntheticFinOpsGenerator()
         self.validator = FinOpsContractValidator()
         self.renderer = RichConsoleRenderer()
@@ -69,6 +73,14 @@ class ApplicationContainer:
             IsolationConcurrencyScenario(
                 verifier=self.store,
                 generator=self.generator,
+            ),
+            ReplayAdjustmentsScenario(
+                manager=self.store,
+                generator=self.generator,
+            ),
+            ResiliencePruningScenario(
+                verifier=self.store,
+                retry_policy=self.retry_policy,
             ),
         )
         self.runner = LedgerBenchmarkRunner(

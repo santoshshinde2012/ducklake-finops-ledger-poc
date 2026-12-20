@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from ducklake_finops.domain.models import (
     HealthReport,
     LifecycleOutcome,
@@ -14,10 +16,21 @@ from ducklake_finops.runner import LedgerBenchmarkRunner
 
 class _StubGenerator:
     def generate_initial_budgets(self) -> list[TeamBudget]:
-        return [TeamBudget("platform", 1000.0, 0.0, "tier-1")]
+        return [TeamBudget("platform", Decimal("1000.0000"), Decimal("0.0000"), "tier-1")]
 
     def generate_initial_events(self, count: int = 240) -> list[UsageEvent]:
-        return [UsageEvent(1, "platform", "compute", "us-east", 10.0, 1.0, 10.0, "cycle-01")]
+        return [
+            UsageEvent(
+                1,
+                "platform",
+                "compute",
+                "us-east",
+                Decimal("10.0000"),
+                Decimal("1.0000"),
+                Decimal("10.0000"),
+                "cycle-01",
+            )
+        ]
 
     def generate_batch_events(
         self, start_id: int, count: int, service: str, billing_cycle: str
@@ -47,8 +60,8 @@ class _StubCatalog:
     def count_usage_rows(self) -> int:
         return 1
 
-    def total_usage_cost(self) -> float:
-        return 10.0
+    def total_usage_cost(self) -> Decimal:
+        return Decimal("10.0000")
 
     def existing_event_ids(self) -> set[int]:
         return {1}
@@ -56,21 +69,34 @@ class _StubCatalog:
     def count_quarantined_rows(self) -> int:
         return 0
 
+    def count_adjustment_rows(self) -> int:
+        return 0
+
     def get_team_budgets(self) -> list[TeamBudget]:
-        return [TeamBudget("platform", 1000.0, 10.0, "tier-1")]
+        return [TeamBudget("platform", Decimal("1000.0000"), Decimal("10.0000"), "tier-1")]
 
     def health_check(self) -> HealthReport:
         return HealthReport(
-            True, "stub-2.0", "sqlite", "stub_lake", "stub_finops", 2, 1, 1, 0, 0, 1, 10.0
+            True,
+            "stub-2.0",
+            "sqlite",
+            "stub_lake",
+            "stub_finops",
+            2,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            Decimal("10.0000"),
         )
 
     def run_full_storage_lifecycle(self, *, keep_recent_snapshots: int = 8) -> LifecycleOutcome:
-        return LifecycleOutcome(1, 0, 0, 1, 0, 0, 0, 1, 10.0)
+        return LifecycleOutcome(1, 0, 0, 1, 0, 0, 0, 1, Decimal("10.0000"))
 
     def table_file_stats(self, table_name: str) -> TableFileStats:
-        return TableFileStats(
-            table_name, file_count=1, delete_file_count=0, row_count=1, total_cost_usd=10.0
-        )
+        return TableFileStats(table_name, 1, 0, 1, Decimal("10.0000"))
 
     def close(self) -> None:
         return None

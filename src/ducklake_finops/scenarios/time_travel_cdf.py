@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from decimal import Decimal
 
 from ducklake_finops.domain.models import ScenarioResult
 from ducklake_finops.domain.protocols import (
@@ -11,7 +12,7 @@ from ducklake_finops.domain.protocols import (
 
 
 class TimeTravelCdfScenario:
-    """Scenario 2: Snapshot time travel, row-level CDF, and reconciliation diff."""
+    """Scenario 2: Snapshot time travel, row-level CDF, and exact Decimal reconciliation."""
 
     scenario_id = "02-time-travel-cdf"
     title = "Time Travel, Change Data Feed & Reconciliation"
@@ -38,7 +39,7 @@ class TimeTravelCdfScenario:
         )
         v_after = self._reader.apply_billing_adjustments(
             reprice_service="gpu-training",
-            rate_multiplier=1.15,
+            rate_multiplier=Decimal("1.15"),
             delete_count=4,
             late_events=late_events,
         )
@@ -48,13 +49,16 @@ class TimeTravelCdfScenario:
         changes = self._reader.read_table_changes(v_base + 1, v_after)
         counts = Counter(c.change_type for c in changes)
 
-        # Reconcile net spend delta strictly from CDF rows
-        cdf_net_delta = round(
-            sum(c.cost_usd for c in changes if c.change_type in ("insert", "update_postimage"))
-            - sum(c.cost_usd for c in changes if c.change_type in ("delete", "update_preimage")),
-            2,
+        cdf_adds = sum(
+            (c.cost_usd for c in changes if c.change_type in ("insert", "update_postimage")),
+            Decimal("0.0000"),
         )
-        snapshot_delta = round(current_cost - base_cost, 2)
+        cdf_subs = sum(
+            (c.cost_usd for c in changes if c.change_type in ("delete", "update_preimage")),
+            Decimal("0.0000"),
+        )
+        cdf_net_delta = cdf_adds - cdf_subs
+        snapshot_delta = current_cost - base_cost
 
         passed = (
             replay_rows == base_rows
@@ -64,7 +68,7 @@ class TimeTravelCdfScenario:
             and counts["update_postimage"] == 6
             and counts["delete"] == 4
             and counts["insert"] == 8
-            and abs(cdf_net_delta - snapshot_delta) < 0.05
+            and cdf_net_delta == snapshot_delta
         )
 
         return ScenarioResult(
@@ -73,7 +77,7 @@ class TimeTravelCdfScenario:
             passed=passed,
             summary=(
                 f"Time travel AT (VERSION => {v_base}) reproduced baseline ({replay_rows} rows); "
-                f"24 CDF records reconciled exact net delta (USD {cdf_net_delta:+,.2f})."
+                f"24 CDF records reconciled exact net delta (USD {cdf_net_delta:+,.4f})."
             ),
             metrics={
                 "baseline_snapshot": v_base,
@@ -86,10 +90,10 @@ class TimeTravelCdfScenario:
             },
             details=(
                 f"Historical replay AT (VERSION => {v_base}): "
-                f"{replay_rows} rows, USD {replay_cost:,.2f}.",
-                f"Current snapshot {v_after}: {current_rows} rows, USD {current_cost:,.2f}.",
+                f"{replay_rows} rows, USD {replay_cost:,.4f}.",
+                f"Current snapshot {v_after}: {current_rows} rows, USD {current_cost:,.4f}.",
                 f"CDF audit trail ({counts['update_preimage']} preimages, "
                 f"{counts['update_postimage']} postimages, {counts['delete']} deletes, "
-                f"{counts['insert']} inserts) matches snapshot delta exactly.",
+                f"{counts['insert']} inserts) reconciled to 0.0000 USD difference.",
             ),
         )

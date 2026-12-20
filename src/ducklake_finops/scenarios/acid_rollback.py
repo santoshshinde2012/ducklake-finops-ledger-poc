@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from ducklake_finops.domain.models import ScenarioResult, UsageEvent
 from ducklake_finops.domain.protocols import (
     ContractValidator,
@@ -32,7 +34,6 @@ class AcidRollbackScenario:
         cost_before = self._catalog.total_usage_cost()
         snap_before = self._catalog.current_snapshot_id()
 
-        # 1. Mixed incoming batch: 10 valid rows + 3 contract-violating rows
         valid_candidates = self._generator.generate_batch_events(
             start_id=rows_before + 1,
             count=10,
@@ -40,9 +41,36 @@ class AcidRollbackScenario:
             billing_cycle="cycle-04",
         )
         invalid_candidates = [
-            UsageEvent(1, "platform", "compute", "us-east", 5.0, 1.25, 6.25, "cycle-04"),
-            UsageEvent(8001, "shadow-it", "compute", "us-east", 5.0, 1.25, 6.25, "cycle-04"),
-            UsageEvent(8002, "platform", "compute", "us-east", 5.0, -2.0, -10.0, "cycle-04"),
+            UsageEvent(
+                1,
+                "platform",
+                "compute",
+                "us-east",
+                Decimal("5.0000"),
+                Decimal("1.2500"),
+                Decimal("6.2500"),
+                "cycle-04",
+            ),
+            UsageEvent(
+                8001,
+                "shadow-it",
+                "compute",
+                "us-east",
+                Decimal("5.0000"),
+                Decimal("1.2500"),
+                Decimal("6.2500"),
+                "cycle-04",
+            ),
+            UsageEvent(
+                8002,
+                "platform",
+                "compute",
+                "us-east",
+                Decimal("5.0000"),
+                Decimal("-2.0000"),
+                Decimal("-10.0000"),
+                "cycle-04",
+            ),
         ]
         validation = self._validator.validate_batch(
             [*valid_candidates, *invalid_candidates],
@@ -56,20 +84,39 @@ class AcidRollbackScenario:
         rows_after_commit = self._catalog.count_usage_rows()
         cost_after_commit = self._catalog.total_usage_cost()
         quarantined_count = self._catalog.count_quarantined_rows()
-        budget_sum_after_commit = round(
-            sum(b.allocated_spend_usd for b in self._catalog.get_team_budgets()), 2
+        budget_sum_after_commit = sum(
+            (b.allocated_spend_usd for b in self._catalog.get_team_budgets()),
+            Decimal("0.0000"),
         )
 
-        # 2. Direct multi-table invariant breach -> must ROLLBACK both tables atomically
         corrupted_batch = [
-            UsageEvent(9001, "ml-infra", "gpu-training", "us-east", 100.0, 4.80, 480.0, "cycle-04"),
-            UsageEvent(9002, "platform", "compute", "eu-west", 10.0, -50.0, -500.0, "cycle-04"),
+            UsageEvent(
+                9001,
+                "ml-infra",
+                "gpu-training",
+                "us-east",
+                Decimal("100.0000"),
+                Decimal("4.8000"),
+                Decimal("480.0000"),
+                "cycle-04",
+            ),
+            UsageEvent(
+                9002,
+                "platform",
+                "compute",
+                "eu-west",
+                Decimal("10.0000"),
+                Decimal("-50.0000"),
+                Decimal("-500.0000"),
+                "cycle-04",
+            ),
         ]
         committed_bad = self._writer.attempt_atomic_batch_with_validation(corrupted_batch)
         rows_after_rollback = self._catalog.count_usage_rows()
         cost_after_rollback = self._catalog.total_usage_cost()
-        budget_sum_after_rollback = round(
-            sum(b.allocated_spend_usd for b in self._catalog.get_team_budgets()), 2
+        budget_sum_after_rollback = sum(
+            (b.allocated_spend_usd for b in self._catalog.get_team_budgets()),
+            Decimal("0.0000"),
         )
 
         passed = (
@@ -77,7 +124,7 @@ class AcidRollbackScenario:
             and quarantined_count == 3
             and snap_after_commit > snap_before
             and rows_after_commit == rows_before + 10
-            and abs(budget_sum_after_commit - cost_after_commit) < 0.05
+            and budget_sum_after_commit == cost_after_commit
             and committed_bad is False
             and rows_after_rollback == rows_after_commit
             and cost_after_rollback == cost_after_commit
@@ -104,8 +151,8 @@ class AcidRollbackScenario:
             details=(
                 f"Pre-commit contract gated 13 rows -> 10 valid committed, "
                 f"{quarantined_count} quarantined (duplicate ID, unknown team, negative cost).",
-                f"Multi-table commit advanced spend USD {cost_before:,.2f} -> "
-                f"USD {cost_after_commit:,.2f} with budgets reconciled.",
+                f"Multi-table commit advanced spend USD {cost_before:,.4f} -> "
+                f"USD {cost_after_commit:,.4f} with exact DECIMAL(18,4) reconciliation.",
                 "Corrupted batch triggered ROLLBACK across both tables with zero drift.",
             ),
         )

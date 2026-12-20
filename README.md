@@ -5,18 +5,17 @@
 [![DuckDB](https://img.shields.io/badge/DuckDB-2.0.1-FFF000?logo=duckdb&logoColor=black)](https://duckdb.org/)
 [![DuckLake](https://img.shields.io/badge/DuckLake-1.1-0F3F7D)](https://ducklake.select/)
 
-A production-ready, zero-JVM enterprise reference POC built on **DuckLake 1.1** and **DuckDB 2.0.1**. It models a relatable **Cloud FinOps Billing Ledger** (`finops.usage_events`, `finops.team_budgets`, and `finops.quarantined_events`) and verifies six production lakehouse guarantees end to end: **data contracts + quarantine**, **multi-table ACID rollback**, **time travel + Change Data Feed**, **zero-rewrite schema evolution**, **partitioning + sorting + data inlining**, **full storage lifecycle compaction/GC**, and **concurrent `READ_ONLY` snapshot isolation**.
+A production-ready, zero-JVM enterprise reference POC built on **DuckLake 1.1** and **DuckDB 2.0.1**. It models a relatable **Cloud FinOps Billing Ledger** (`finops.usage_events`, `finops.team_budgets`, `finops.quarantined_events`, and `finops.billing_adjustments`) using exact **`DECIMAL(18, 4)`** arithmetic and verifies **eight** production lakehouse guarantees end to end — including every real-world gotcha reported by practitioners on DuckLake and FinOps forums.
 
 ---
 
 ## Why This Matters
 
-Lakehouse pipelines rarely fail on raw compute — they fail on metadata, small files, partial writes, and broken data contracts:
+Lakehouse billing pipelines rarely fail on raw compute — they fail on floating-point rounding drift, duplicate export re-deliveries, metadata sprawl, small-file explosions, orphan files from crashed writes, and reader/writer contention:
 
-- **Metadata sprawl:** Managing table state across thousands of small JSON and Avro manifest files adds latency and operational complexity.
-- **Dirty upstream batches:** Without pre-commit contracts and multi-table atomicity, a single negative-cost glitch or duplicate event silently corrupts financial rollups.
-- **Micro-batch file explosion:** Streaming small batches straight to Parquet creates hundreds of tiny files unless buffered or continuously compacted.
-- **Reader/writer collisions:** Financial audits need frozen, reproducible snapshots while live ingestion keeps committing new records.
+- **Penny drift:** Binary `DOUBLE` columns silently drift cents to dollars across large cloud billing rollups.
+- **Dirty & replayed exports:** Without pre-commit contracts, idempotent replay guards, and append-only credit adjustments, re-delivered exports double-charge teams or mutate closed invoices.
+- **Storage & concurrency debt:** Micro-batch writes fragment Parquet storage, crashed writes leave untracked orphan files, and unpinned readers collide with live writers.
 
 **DuckLake 1.1** keeps **data in open Parquet files** and moves **all lakehouse metadata into a real SQL database** (SQLite WAL locally, PostgreSQL in production). Every capability in this repository runs locally with zero Docker and zero paid API keys.
 
@@ -26,28 +25,31 @@ Lakehouse pipelines rarely fail on raw compute — they fail on metadata, small 
 
 ```mermaid
 flowchart LR
-    G["Synthetic FinOps Generator<br/>240 events + 4 team budgets"] --> V["Pre-Commit Contract Validator<br/>(schema, bounds, idempotency)"]
+    G["Synthetic FinOps Generator<br/>Exact DECIMAL(18,4) amounts"] --> V["Pre-Commit Contract Validator<br/>(schema, bounds, idempotency)"]
     V -- invalid rows --> Q[("quarantined_events<br/>dead-letter audit table")]
     V -- valid rows --> R["LedgerBenchmarkRunner<br/>(Protocol-driven orchestrator)"]
 
     subgraph DL["DuckLake 1.1 Catalog (SQLite WAL local / PostgreSQL prod)"]
-        M[("SQL Metadata Catalog<br/>snapshots, schemas, file stats,<br/>inlined micro-batches")]
+        M[("SQL Metadata Catalog<br/>snapshots, schemas, file stats,<br/>inlined micro-batches, retry policy")]
         P[("Open Parquet Storage<br/>PARTITIONED BY billing_cycle<br/>SORTED BY team, event_id")]
-        M -. flush, rewrite, merge, GC .-> P
+        A[("billing_adjustments<br/>append-only credit/debit ledger")]
+        M -. flush, rewrite, merge, orphan GC .-> P
     end
 
-    R --> S1["01 Contracts & ACID Rollback"]
+    R --> S1["01 Contracts & ACID"]
     R --> S2["02 Time Travel & CDF"]
     R --> S3["03 Schema Evolution"]
     R --> S4["04 Partitioning & Inlining"]
     R --> S5["05 Storage Lifecycle & GC"]
     R --> S6["06 READ_ONLY Isolation"]
+    R --> S7["07 Idempotent Replay & Credit Notes"]
+    R --> S8["08 Conflict Retry, Orphan GC & Pruning"]
 
-    S1 & S2 & S3 & S4 & S5 & S6 --> DL
+    S1 & S2 & S3 & S4 & S5 & S6 & S7 & S8 --> DL
     DL --> OBS["Structured JSON Logs + run_manifest.json<br/>+ Rich CLI (run / health / maintain / verify)"]
 ```
 
-For the full multi-writer PostgreSQL + S3/GCS production topology, failure modes, maintenance cadence, security, and operational runbooks, see [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md).
+See [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) for the PostgreSQL + S3/GCS production blueprint and [`docs/production-pitfalls.md`](docs/production-pitfalls.md) for the full forum-backed problem-to-mitigation matrix.
 
 ---
 
@@ -59,7 +61,7 @@ Every snapshot below is rendered directly from live `ducklake-finops snapshot` t
 
 ![Contracts, ACID Rollback and Time Travel](docs/images/01-acid-and-time-travel.png)
 
-*Pre-commit contracts isolate 3 invalid rows into `quarantined_events`, commit 10 valid rows atomically across `usage_events` and `team_budgets`, and roll back a corrupted batch cleanly. Time travel `AT (VERSION => 8)` reproduces the exact baseline while 24 CDF records reconcile the exact `+$565.44` delta.*
+*Pre-commit contracts isolate 3 invalid rows into `quarantined_events`, commit 10 valid rows atomically across `usage_events` and `team_budgets` (**USD 15,262.5000** exact), and roll back a corrupted batch cleanly. Time travel `AT (VERSION => 9)` reproduces the exact baseline while 24 CDF records reconcile **USD +565.4300** with zero penny drift.*
 
 ### 2. Zero-Rewrite Schema Evolution & Partitioned Data Inlining
 
@@ -71,13 +73,19 @@ Every snapshot below is rendered directly from live `ducklake-finops snapshot` t
 
 ![Storage Lifecycle and Concurrent Isolation](docs/images/03-lifecycle-and-isolation.png)
 
-*Full storage maintenance rewrites 1 delete-bearing file, merges 5 Parquet files down to 3, expires 18 old snapshots, and deletes 3 obsolete Parquet files with zero row/cost drift. A pinned `READ_ONLY` reader stays isolated at snapshot 26 (296 rows) while the live writer commits +4 rows (300 rows) and rejects writes on the read-only connection.*
+*Full storage maintenance rewrites 1 delete-bearing file, merges 5 Parquet files down to 3, expires 19 old snapshots, and deletes 3 obsolete Parquet files. A pinned `READ_ONLY` reader stays isolated at snapshot 27 (296 rows) while the live writer commits +4 rows (300 rows) and hard-blocks writes on the read-only connection.*
 
-### 4. Enterprise 6-Scenario Scorecard & Operational Catalog Health
+### 4. Idempotent Replay, Credit Notes, Conflict Retry, Orphan GC & Partition Pruning
 
-![Enterprise Scorecard and Catalog Health](docs/images/04-scorecard-and-health.png)
+![Idempotent Replay, Conflict Retry, Orphan GC and Pruning](docs/images/04-replay-and-resilience.png)
 
-*All six enterprise scenarios pass with healthy catalog state: 11 active snapshots, 300 usage rows, USD 18,089.22 total spend, 4 clean Parquet files, 0 delete files, 3 quarantined dead-letter rows, and 4 team budgets.*
+*Re-delivering 10 committed rows skips all 10 with **USD 0.0000** drift; a late **-USD 125.5000** SLA credit note posts append-only without mutating closed `cycle-01`; `ExponentialBackoffRetryPolicy` recovers across 2 transient OCC conflicts; `ducklake_delete_orphaned_files` removes 1 untracked crashed-writer Parquet file; and `EXPLAIN ANALYZE` proves partition pruning (**5 → 2** files read).*
+
+### 5. Enterprise 8-Scenario Scorecard & Operational Catalog Health
+
+![Enterprise 8-Scenario Scorecard and Catalog Health](docs/images/05-scorecard-and-health.png)
+
+*All eight enterprise scenarios pass with healthy catalog state: 14 active snapshots, 302 usage rows, **USD 18,138.7050** exact total spend, 5 Parquet data files, 0 delete files, 3 quarantined dead-letter rows, 1 credit adjustment row, and 4 team budgets.*
 
 ---
 
@@ -85,12 +93,14 @@ Every snapshot below is rendered directly from live `ducklake-finops snapshot` t
 
 | Scenario | Enterprise Capability Verified Live | Exact Verified Numbers | Status |
 | --- | --- | --- | --- |
-| **01 — Contracts, Quarantine & ACID Rollback** | Pre-commit validation (`event_id` idempotency, team/service/cost bounds), dead-letter routing, multi-table commit & `ROLLBACK` | `10` valid committed, **3** quarantined; `240 → 250` rows reconciled at **USD 15,262.38**; corrupted batch rejected with **0** drift | **PASS** |
-| **02 — Time Travel & CDF Reconciliation** | Reprice 6 GPU rows (+15%), delete 4 storage rows, insert 8 SQL rows; replay `AT (VERSION => 8)` & reconcile CDF net delta | Baseline `250` rows (**USD 15,262.38**) vs snapshot `11` (`254` rows, **USD 15,827.82**); **24** CDF rows reconcile **USD +565.44** exactly | **PASS** |
-| **03 — Zero-Rewrite Schema Evolution** | `ADD COLUMN billing_tag VARCHAR` + `RENAME COLUMN billing_tag TO cost_center` without rewriting old Parquet files | `v11`: **8** cols; `v12`: `billing_tag`; `v13/v14`: **9** cols (`cost_center`) with **254** legacy `NULL` rows + **12** tagged rows | **PASS** |
-| **04 — Partitioning, Sorting & Data Inlining** | `SET PARTITIONED BY (billing_cycle)`, `SET SORTED BY (team, event_id)`, 6 micro-batches inlined, then `ducklake_flush_inlined_data` | File count stayed flat at **3** during 6 micro-batches; flush wrote **30** sorted rows into **2** Hive partition directories (`5` files, `296` rows) | **PASS** |
-| **05 — Storage Lifecycle & GC** | `ducklake_rewrite_data_files` + `ducklake_merge_adjacent_files` + `ducklake_expire_snapshots` + `ducklake_cleanup_old_files` | Rewrote **1** file, merged **5 → 3** files, expired **18** snapshots, deleted **3** obsolete files; **0** delete files, **296** rows & **USD 17,642.82** preserved | **PASS** |
-| **06 — Concurrent `READ_ONLY` Isolation** | Concurrent `READ_ONLY, SNAPSHOT_VERSION 26` reader alongside live writer commit on SQLite WAL catalog | Pinned reader stayed at **296** rows (**USD 17,642.82**) while writer & fresh reader saw **300** rows (**USD 18,089.22**); `READ_ONLY` write hard-blocked | **PASS** |
+| **01 — Contracts, Quarantine & ACID** | Pre-commit validation, dead-letter routing, multi-table commit & `ROLLBACK` in `DECIMAL(18,4)` | `10` valid committed, **3** quarantined; `240 → 250` rows reconciled at **USD 15,262.5000**; corrupted batch rejected with **0** drift | **PASS** |
+| **02 — Time Travel & CDF** | Reprice 6 GPU rows (+15%), delete 4 storage rows, insert 8 SQL rows; replay `AT (VERSION => 9)` & reconcile CDF | Baseline `250` rows (**USD 15,262.5000**) vs snapshot `12` (`254` rows, **USD 15,827.9300**); **24** CDF rows reconcile **USD +565.4300** to `0.0000` diff | **PASS** |
+| **03 — Schema Evolution** | Zero-rewrite `ADD COLUMN billing_tag` + `RENAME TO cost_center` across historical/current snapshots | `v12`: **8** cols; `v13`: `billing_tag`; `v14/v15`: **9** cols (`cost_center`) with **254** legacy `NULL` rows + **12** tagged rows | **PASS** |
+| **04 — Partitioning & Inlining** | `SET PARTITIONED BY (billing_cycle)`, `SET SORTED BY (team, event_id)`, 6 micro-batches inlined, then flushed | File count stayed flat at **3** during 6 micro-batches; flush wrote **30** sorted rows into **2** Hive partition directories (`5` files, `296` rows) | **PASS** |
+| **05 — Storage Lifecycle & GC** | `rewrite_data_files` + `merge_adjacent_files` + `expire_snapshots` + `cleanup_old_files` | Rewrote **1** file, merged **5 → 3** files, expired **19** snapshots, deleted **3** old files; **0** delete files, **296** rows & **USD 17,642.9300** preserved | **PASS** |
+| **06 — `READ_ONLY` Isolation** | Concurrent `READ_ONLY, SNAPSHOT_VERSION 27` reader alongside live writer commit on SQLite WAL | Pinned reader stayed at **296** rows (**USD 17,642.9300**) while writer & fresh reader saw **300** rows (**USD 18,089.3300**); `READ_ONLY` write blocked | **PASS** |
+| **07 — Idempotent Replay & Credit Notes** | Export re-delivery no-op, append-only credit note for closed `cycle-01`, untagged fallback, `DECIMAL(18,4)` proof | **10/10** duplicates skipped (**USD 0.0000** drift); **-USD 125.5000** credit posted (**0** closed rows mutated); **2** rows routed to `cc-unallocated` | **PASS** |
+| **08 — Retry, Orphan GC & Pruning** | `ExponentialBackoffRetryPolicy` OCC recovery, `ducklake_delete_orphaned_files`, `EXPLAIN ANALYZE` pruning proof | Recovered on attempt **3**; deleted **1** orphan Parquet file; `DUCKLAKE_SCAN` pruned **5 → 2** files read (**3** files skipped) for `cycle-05` | **PASS** |
 
 ---
 
@@ -98,11 +108,11 @@ Every snapshot below is rendered directly from live `ducklake-finops snapshot` t
 
 | Principle | How It Is Applied | Exact Modules & Protocols |
 | --- | --- | --- |
-| **S — Single Responsibility** | One clear responsibility per package: typed config, immutable models, contracts, data synthesis, DuckLake SQL catalog, one file per scenario, orchestration, structured logging, reporting, and wiring | `config.py`, `domain/models.py`, `contracts/validator.py`, `data/generator.py`, `catalog/ducklake_store.py`, `scenarios/*.py`, `runner.py`, `observability/logging.py`, `reporting/*.py`, `container.py` |
-| **O — Open/Closed** | Adding a new verification scenario requires only implementing `Scenario` and registering it in `container.py` — zero changes to `LedgerBenchmarkRunner` | `Scenario` protocol in `domain/protocols.py`, proven by `_CustomExtensionScenario` in `tests/test_runner_and_solid.py` |
-| **L — Liskov Substitution** | Any concrete or test-double catalog implementing the narrow protocols substitutes cleanly without breaking runner invariants | `DuckLakeStore` and `_StubCatalog` in `tests/test_runner_and_solid.py` |
-| **I — Interface Segregation** | Storage operations are split into focused protocols so every scenario imports only the exact interface it needs | `LakehouseCatalog`, `TransactionalWriter`, `TimeTravelReader`, `SchemaManager`, `InliningManager`, `LifecycleManager`, `IsolationVerifier` |
-| **D — Dependency Inversion** | High-level orchestration and scenarios depend strictly on `typing.Protocol` abstractions; concrete wiring lives only in `container.py` | `runner.py` & `scenarios/*.py` depend only on `domain/protocols.py` |
+| **S — Single Responsibility** | One clear responsibility per package: typed config, immutable `Decimal` models, contracts, retry policy, data synthesis, DuckLake catalog, one file per scenario, orchestration, logging, reporting, and wiring | `config.py`, `domain/models.py`, `contracts/validator.py`, `catalog/retry.py`, `catalog/ducklake_store.py`, `scenarios/*.py`, `runner.py`, `observability/logging.py`, `reporting/*.py`, `container.py` |
+| **O — Open/Closed** | Adding a new verification scenario or retry strategy requires only implementing a `Protocol` and registering it in `container.py` — zero changes to `LedgerBenchmarkRunner` | `Scenario` and `RetryPolicy` protocols in `domain/protocols.py`, proven by `_CustomExtensionScenario` in `tests/test_runner_and_solid.py` |
+| **L — Liskov Substitution** | Concrete and test-double catalogs substitute cleanly behind narrow protocols without breaking runner invariants | `DuckLakeStore` and `_StubCatalog` in `tests/test_runner_and_solid.py` |
+| **I — Interface Segregation** | Storage operations are split into narrow, purpose-built protocols so each scenario imports only the exact methods it calls | `LakehouseCatalog`, `TransactionalWriter`, `TimeTravelReader`, `SchemaManager`, `InliningManager`, `LifecycleManager`, `IsolationVerifier`, `ReplayAdjustmentManager`, `ResiliencePruningVerifier` |
+| **D — Dependency Inversion** | High-level orchestration and scenarios depend strictly on `typing.Protocol` abstractions; concrete wiring lives solely in `container.py` | `runner.py` & `scenarios/*.py` depend only on `domain/protocols.py` |
 
 ---
 
@@ -115,7 +125,7 @@ make install
 # 2. Run full quality gate: ruff lint + format, mypy --strict, pytest + coverage
 make verify
 
-# 3. Execute all 6 enterprise scenarios and write .artifacts/run_manifest.json
+# 3. Execute all 8 enterprise scenarios and write .artifacts/run_manifest.json
 make run
 
 # 4. Run read-only operational health check against the catalog
@@ -124,7 +134,7 @@ make health
 # 5. Run full storage lifecycle maintenance (rewrite, merge, expire, cleanup)
 make maintain
 
-# 6. Regenerate all 4 live PNG snapshots in docs/images/
+# 6. Regenerate all 5 live PNG snapshots in docs/images/
 make snapshots
 ```
 
@@ -142,8 +152,6 @@ docker compose up --build --abort-on-container-exit finops-ledger
 docker compose --profile postgres up --build --abort-on-container-exit
 ```
 
-Configure production environments via environment variables (`DUCKLAKE_CATALOG_BACKEND`, `DUCKLAKE_POSTGRES_DSN`, `DUCKLAKE_INLINING_ROW_LIMIT`, `DUCKLAKE_KEEP_RECENT_SNAPSHOTS`, `DUCKLAKE_ENCRYPTED`, `DUCKLAKE_JSON_LOGS`). See [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) for the full production blueprint and runbooks.
-
 ---
 
 ## Budget & Compute Needs
@@ -159,5 +167,6 @@ Configure production environments via environment variables (`DUCKLAKE_CATALOG_B
 
 ## Further Documentation
 
-- [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) — Production topology, concurrency model, maintenance cadence, security, runbooks, and Iceberg/Delta trade-offs.
+- [`docs/production-pitfalls.md`](docs/production-pitfalls.md) — Real-world DuckLake and FinOps forum problems mapped to live-verified mitigations.
+- [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) — PostgreSQL + S3/GCS topology, concurrency model, maintenance cadence, security, runbooks, and Iceberg/Delta trade-offs.
 - [`docs/research-notes.md`](docs/research-notes.md) — Candidate comparison and live-verified DuckLake 1.1 findings.

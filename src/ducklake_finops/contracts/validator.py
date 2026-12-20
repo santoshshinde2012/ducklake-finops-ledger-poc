@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from ducklake_finops.data.generator import REGIONS, SERVICES, TEAMS
 from ducklake_finops.domain.models import (
     ContractValidationResult,
@@ -10,6 +12,7 @@ from ducklake_finops.domain.models import (
 VALID_TEAMS: frozenset[str] = frozenset(t[0] for t in TEAMS)
 VALID_SERVICES: frozenset[str] = frozenset(s[0] for s in SERVICES)
 VALID_REGIONS: frozenset[str] = frozenset(REGIONS)
+ZERO = Decimal("0")
 
 
 class FinOpsContractValidator:
@@ -63,6 +66,6 @@ class FinOpsContractValidator:
             return ("UNKNOWN_SERVICE", f"service '{ev.service}' is not in approved catalog")
         if ev.region not in VALID_REGIONS:
             return ("UNKNOWN_REGION", f"region '{ev.region}' is not an approved region")
-        if ev.usage_units <= 0 or ev.unit_price_usd < 0 or ev.cost_usd < 0:
+        if ev.usage_units <= ZERO or ev.unit_price_usd < ZERO or ev.cost_usd < ZERO:
             return ("NEGATIVE_OR_ZERO_METRIC", "usage_units must be > 0 and prices/cost >= 0")
         return None

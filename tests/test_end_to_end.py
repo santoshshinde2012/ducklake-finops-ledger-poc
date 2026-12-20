@@ -18,7 +18,7 @@ def test_cli_run_health_maintain_and_verify_end_to_end(tmp_path: Path) -> None:
     )
     payload = json.loads(manifest_out.read_text(encoding="utf-8"))
     assert payload["all_passed"] is True
-    assert len(payload["benchmark"]["results"]) == 6
+    assert len(payload["benchmark"]["results"]) == 8
     assert payload["health"]["healthy"] is True
 
     assert main(["health", "--work-dir", str(work_dir)]) == 0
@@ -26,7 +26,7 @@ def test_cli_run_health_maintain_and_verify_end_to_end(tmp_path: Path) -> None:
     assert main(["verify", "--work-dir", str(work_dir), "--manifest-out", str(manifest_out)]) == 0
 
 
-def test_cli_snapshot_renders_four_pngs(tmp_path: Path) -> None:
+def test_cli_snapshot_renders_five_pngs(tmp_path: Path) -> None:
     work_dir = tmp_path / "lake"
     out_dir = tmp_path / "images"
     manifest_out = tmp_path / "run_manifest.json"
@@ -46,7 +46,8 @@ def test_cli_snapshot_renders_four_pngs(tmp_path: Path) -> None:
         out_dir / "01-acid-and-time-travel.png",
         out_dir / "02-schema-and-inlining.png",
         out_dir / "03-lifecycle-and-isolation.png",
-        out_dir / "04-scorecard-and-health.png",
+        out_dir / "04-replay-and-resilience.png",
+        out_dir / "05-scorecard-and-health.png",
     ]
     for path in expected:
         assert path.exists()

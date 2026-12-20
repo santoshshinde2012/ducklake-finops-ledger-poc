@@ -54,6 +54,7 @@ class LedgerBenchmarkRunner:
         final_budgets = self._catalog.get_team_budgets()
         snapshots = self._catalog.list_snapshots()
         quarantined_rows = self._catalog.count_quarantined_rows()
+        adjustment_rows = self._catalog.count_adjustment_rows()
 
         report = BenchmarkReport(
             correlation_id=self._logger.correlation_id,
@@ -66,6 +67,7 @@ class LedgerBenchmarkRunner:
             final_usage_stats=final_stats,
             final_budget_rows=len(final_budgets),
             final_quarantined_rows=quarantined_rows,
+            final_adjustment_rows=adjustment_rows,
         )
         self._logger.emit(
             "run.completed",

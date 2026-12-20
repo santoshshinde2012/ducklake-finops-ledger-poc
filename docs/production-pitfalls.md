@@ -1,0 +1,27 @@
+# Production Pitfalls & Forum-Backed Mitigations
+
+Real-world engineering teams adopting **DuckLake** and building **cloud FinOps billing ledgers** repeatedly hit the same failure modes in production. This document maps each widely reported issue from `duckdb/ducklake` issue trackers, engineering forums, and FinOps architecture discussions to the exact mitigation implemented and live-verified in this repository.
+
+---
+
+## Problem-to-Mitigation Matrix
+
+| Real-World Problem Reported by Engineers | Why It Happens | Exact Mitigation Built & Verified in This POC |
+| --- | --- | --- |
+| **1. Binary floating-point (`DOUBLE`) penny drift in financial ledgers** | IEEE 754 binary floats cannot represent base-10 fractions cleanly (`0.1 + 0.2 != 0.3`), causing cent-to-dollar reconciliation mismatches across large cloud billing exports | Upgraded every monetary and unit column across `usage_events`, `team_budgets`, `quarantined_events`, and `billing_adjustments` to fixed-point **`DECIMAL(18, 4)`** paired with Python **`Decimal`** (verified live in Scenarios 01, 02, and 07) |
+| **2. Duplicate billing rows from re-delivered cloud exports (no native `UNIQUE` index in DuckLake)** | DuckLake focuses on columnar lakehouse analytics and does not enforce unique primary-key constraints; re-running an export job silently double-charges teams | Enforced pre-commit `event_id` deduplication in `FinOpsContractValidator` plus replay-safe idempotent ingestion in `verify_idempotent_replay_and_adjustment` — re-delivering 10 committed rows skips all 10 with **USD 0.0000** drift (Scenario 07) |
+| **3. Mutating closed billing periods when late cloud credit notes arrive** | Cloud providers issue SLA credits and usage adjustments after a billing cycle closes; overwriting historical rows breaks invoice reproducibility and audit trails | Added an append-only **`finops.billing_adjustments`** table that records late credit/debit adjustments linked to `original_event_id` and updates `team_budgets` atomically while leaving closed `cycle-01` rows immutable (Scenario 07) |
+| **4. Silent drops or broken rollups for untagged cloud resources** | Newly provisioned cloud resources frequently arrive without `cost_center` tags; dropping them under-reports spend while `NULL` breaks group-by dashboards | Routed untagged events cleanly to an explicit **`cc-unallocated`** fallback cost center so 100% of spend reconciles while unallocated spend remains visible (Scenario 07) |
+| **5. Concurrent writer conflicts & SQLite reader/writer lock contention** | Default SQLite rollback journal locks out concurrent commits while readers are active; multi-writer clusters also encounter transient OCC `TransactionContext Error` conflicts | Enabled SQLite **`META_JOURNAL_MODE 'WAL'`** for concurrent `READ_ONLY, SNAPSHOT_VERSION` readers (Scenario 06), configured DuckLake's native retry parameters (`ducklake_max_retry_count`, `ducklake_retry_backoff`, `ducklake_retry_wait_ms`), and added a SOLID **`ExponentialBackoffRetryPolicy`** verified against transient conflicts (Scenario 08) |
+| **6. Untracked orphan Parquet files left by crashed writers** | `ducklake_cleanup_old_files` only removes files referenced by expired snapshots; files written by crashed or aborted processes remain orphaned on object storage | Integrated **`CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)`** and verified live deletion of a simulated crashed-writer Parquet file with zero ledger impact (Scenario 08) |
+| **7. Un-flushed inlined micro-batches invisible to external Parquet readers & small-file explosion** | Writing small streaming batches straight to Parquet creates hundreds of tiny files, while leaving rows indefinitely inlined keeps them inside the SQL catalog | Configured `DATA_INLINING_ROW_LIMIT` for zero tiny files during micro-batch ingestion, followed by explicit **`CALL ducklake_flush_inlined_data('lake')`** to materialize sorted, Hive-partitioned Parquet files (Scenario 04) |
+| **8. Delete-file read amplification after `UPDATE` / `DELETE`** | Lakehouse deletes create positional delete files that slow down downstream scans unless periodically rewritten | Wired **`ducklake_rewrite_data_files`** + **`ducklake_merge_adjacent_files`** + **`ducklake_expire_snapshots`** + **`ducklake_cleanup_old_files`** into both Scenario 05 and the `ducklake-finops maintain` CLI subcommand, reducing delete files to **0** |
+| **9. Assuming partitioning works without verifying scan pruning** | Misconfigured partition expressions or cast mismatches silently cause full table scans even when Hive partition directories exist | Verified live metadata-level partition pruning by parsing DuckDB's **`EXPLAIN (ANALYZE, FORMAT JSON)`** `DUCKLAKE_SCAN` `Total Files Read` metric — proving a `billing_cycle='cycle-05'` filter reads **2** files vs **5** on an unfiltered scan (Scenario 08) |
+
+---
+
+## Operational Takeaways
+
+- **Never rely on `DOUBLE` for money:** Always enforce `DECIMAL(18, 4)` at the lakehouse DDL boundary and `Decimal` in application code.
+- **Run both file-GC procedures:** Schedule `ducklake_cleanup_old_files` (expired snapshot GC) *and* `ducklake_delete_orphaned_files` (crashed-writer orphan GC) inside your maintenance job.
+- **Guard idempotency in application contracts:** Until a catalog natively enforces primary keys, pair deterministic `event_id` deduplication with append-only adjustment tables for closed accounting periods.

@@ -1,21 +1,60 @@
 from __future__ import annotations
 
+import json
 from collections import defaultdict
+from decimal import Decimal
+from typing import Any
 
 import duckdb
 
+from ducklake_finops.catalog.retry import TransientCatalogConflictError
 from ducklake_finops.config import LedgerConfig
 from ducklake_finops.domain.models import (
+    BillingAdjustment,
     ChangeFeedRow,
     HealthReport,
     IsolationOutcome,
     LifecycleOutcome,
     QuarantinedEvent,
+    ReplayAdjustmentOutcome,
+    ResiliencePruningOutcome,
     SnapshotRecord,
     TableFileStats,
     TeamBudget,
     UsageEvent,
 )
+from ducklake_finops.domain.protocols import RetryPolicy
+
+QUANT = Decimal("0.0001")
+ZERO = Decimal("0.0000")
+
+
+def _to_dec(value: Any) -> Decimal:
+    if value is None:
+        return ZERO
+    if isinstance(value, Decimal):
+        return value.quantize(QUANT)
+    return Decimal(str(value)).quantize(QUANT)
+
+
+def _extract_total_files_read(plan: Any) -> int:
+    """Recursively extract DuckDB DUCKLAKE_SCAN 'Total Files Read' from EXPLAIN ANALYZE JSON."""
+    if isinstance(plan, dict):
+        name = str(plan.get("operator_name") or plan.get("name") or "")
+        if "DUCKLAKE_SCAN" in name.upper():
+            extra = plan.get("extra_info")
+            if isinstance(extra, dict) and "Total Files Read" in extra:
+                return int(extra["Total Files Read"])
+        for val in plan.values():
+            found = _extract_total_files_read(val)
+            if found > 0:
+                return found
+    elif isinstance(plan, list):
+        for item in plan:
+            found = _extract_total_files_read(item)
+            if found > 0:
+                return found
+    return 0
 
 
 class LedgerInvariantError(ValueError):
@@ -23,7 +62,7 @@ class LedgerInvariantError(ValueError):
 
 
 class DuckLakeStore:
-    """DuckDB + DuckLake 1.1 enterprise catalog store (SQLite WAL default, PostgreSQL ready)."""
+    """DuckDB + DuckLake 1.1 enterprise catalog store with exact DECIMAL(18, 4) arithmetic."""
 
     def __init__(self, config: LedgerConfig, *, read_only: bool = False) -> None:
         self._config = config
@@ -38,6 +77,10 @@ class DuckLakeStore:
             self._con.execute("INSTALL sqlite; LOAD sqlite;")
         else:
             self._con.execute("INSTALL postgres; LOAD postgres;")
+
+        self._con.execute("SET ducklake_max_retry_count = 25")
+        self._con.execute("SET ducklake_retry_backoff = 1.5")
+        self._con.execute("SET ducklake_retry_wait_ms = 50")
 
         uri = config.build_attach_uri()
         opts = config.build_attach_options(read_only=read_only)
@@ -71,6 +114,10 @@ class DuckLakeStore:
     def _quarantine_fqn(self) -> str:
         return f"{self.catalog_name}.{self.schema_name}.quarantined_events"
 
+    @property
+    def _adjustments_fqn(self) -> str:
+        return f"{self.catalog_name}.{self.schema_name}.billing_adjustments"
+
     def initialize(
         self,
         budgets: list[TeamBudget],
@@ -84,9 +131,9 @@ class DuckLakeStore:
                 team VARCHAR,
                 service VARCHAR,
                 region VARCHAR,
-                usage_units DOUBLE,
-                unit_price_usd DOUBLE,
-                cost_usd DOUBLE,
+                usage_units DECIMAL(18, 4),
+                unit_price_usd DECIMAL(18, 4),
+                cost_usd DECIMAL(18, 4),
                 billing_cycle VARCHAR
             )
             """
@@ -95,8 +142,8 @@ class DuckLakeStore:
             f"""
             CREATE TABLE {self._budgets_fqn} (
                 team VARCHAR,
-                budget_cap_usd DOUBLE,
-                allocated_spend_usd DOUBLE,
+                budget_cap_usd DECIMAL(18, 4),
+                allocated_spend_usd DECIMAL(18, 4),
                 owner_tier VARCHAR
             )
             """
@@ -107,14 +154,28 @@ class DuckLakeStore:
                 event_id INTEGER,
                 team VARCHAR,
                 service VARCHAR,
-                cost_usd DOUBLE,
+                cost_usd DECIMAL(18, 4),
                 reason_code VARCHAR,
                 reason_detail VARCHAR
             )
             """
         )
+        self._con.execute(
+            f"""
+            CREATE TABLE {self._adjustments_fqn} (
+                adjustment_id INTEGER,
+                original_event_id INTEGER,
+                team VARCHAR,
+                service VARCHAR,
+                adjustment_usd DECIMAL(18, 4),
+                closed_cycle VARCHAR,
+                posting_cycle VARCHAR,
+                reason VARCHAR
+            )
+            """
+        )
 
-        spend_by_team: dict[str, float] = defaultdict(float)
+        spend_by_team: dict[str, Decimal] = defaultdict(lambda: ZERO)
         for ev in events:
             spend_by_team[ev.team] += ev.cost_usd
 
@@ -126,7 +187,7 @@ class DuckLakeStore:
                     (
                         b.team,
                         b.budget_cap_usd,
-                        round(b.allocated_spend_usd + spend_by_team[b.team], 2),
+                        (b.allocated_spend_usd + spend_by_team[b.team]).quantize(QUANT),
                         b.owner_tier,
                     )
                     for b in budgets
@@ -175,11 +236,11 @@ class DuckLakeStore:
         row = self._con.execute(f"SELECT COUNT(*) FROM {self._usage_fqn}").fetchone()
         return int(row[0]) if row is not None else 0
 
-    def total_usage_cost(self) -> float:
+    def total_usage_cost(self) -> Decimal:
         row = self._con.execute(
-            f"SELECT ROUND(COALESCE(SUM(cost_usd), 0.0), 2) FROM {self._usage_fqn}"
+            f"SELECT COALESCE(SUM(cost_usd), CAST(0 AS DECIMAL(18, 4))) FROM {self._usage_fqn}"
         ).fetchone()
-        return float(row[0]) if row is not None else 0.0
+        return _to_dec(row[0]) if row is not None else ZERO
 
     def existing_event_ids(self) -> set[int]:
         rows = self._con.execute(f"SELECT event_id FROM {self._usage_fqn}").fetchall()
@@ -189,10 +250,14 @@ class DuckLakeStore:
         row = self._con.execute(f"SELECT COUNT(*) FROM {self._quarantine_fqn}").fetchone()
         return int(row[0]) if row is not None else 0
 
+    def count_adjustment_rows(self) -> int:
+        row = self._con.execute(f"SELECT COUNT(*) FROM {self._adjustments_fqn}").fetchone()
+        return int(row[0]) if row is not None else 0
+
     def get_team_budgets(self) -> list[TeamBudget]:
         rows = self._con.execute(
             f"""
-            SELECT team, budget_cap_usd, ROUND(allocated_spend_usd, 2), owner_tier
+            SELECT team, budget_cap_usd, allocated_spend_usd, owner_tier
             FROM {self._budgets_fqn}
             ORDER BY team
             """
@@ -200,8 +265,8 @@ class DuckLakeStore:
         return [
             TeamBudget(
                 team=str(r[0]),
-                budget_cap_usd=float(r[1]),
-                allocated_spend_usd=float(r[2]),
+                budget_cap_usd=_to_dec(r[1]),
+                allocated_spend_usd=_to_dec(r[2]),
                 owner_tier=str(r[3]),
             )
             for r in rows
@@ -212,6 +277,7 @@ class DuckLakeStore:
         snapshots = self.list_snapshots()
         budgets = self.get_team_budgets()
         quarantined = self.count_quarantined_rows()
+        adjustments = self.count_adjustment_rows()
         healthy = stats.row_count > 0 and len(budgets) > 0 and len(snapshots) > 0
         return HealthReport(
             healthy=healthy,
@@ -224,6 +290,7 @@ class DuckLakeStore:
             usage_files=stats.file_count,
             usage_delete_files=stats.delete_file_count,
             quarantined_rows=quarantined,
+            adjustment_rows=adjustments,
             budget_rows=len(budgets),
             total_spend_usd=stats.total_cost_usd,
         )
@@ -304,31 +371,31 @@ class DuckLakeStore:
                 for ev in events
             ],
         )
-        spend_by_team: dict[str, float] = defaultdict(float)
+        spend_by_team: dict[str, Decimal] = defaultdict(lambda: ZERO)
         for ev in events:
             spend_by_team[ev.team] += ev.cost_usd
         for team, delta in spend_by_team.items():
             self._con.execute(
                 f"""
                 UPDATE {self._budgets_fqn}
-                SET allocated_spend_usd = ROUND(allocated_spend_usd + ?, 2)
+                SET allocated_spend_usd = allocated_spend_usd + ?
                 WHERE team = ?
                 """,
-                [round(delta, 2), team],
+                [delta.quantize(QUANT), team],
             )
 
     def apply_billing_adjustments(
         self,
         reprice_service: str,
-        rate_multiplier: float,
+        rate_multiplier: Decimal,
         delete_count: int,
         late_events: list[UsageEvent],
     ) -> int:
         self._con.execute(
             f"""
             UPDATE {self._usage_fqn}
-            SET unit_price_usd = ROUND(unit_price_usd * ?, 2),
-                cost_usd = ROUND(cost_usd * ?, 2)
+            SET unit_price_usd = ROUND(unit_price_usd * ?, 4),
+                cost_usd = ROUND(cost_usd * ?, 4)
             WHERE event_id IN (
                 SELECT event_id
                 FROM {self._usage_fqn}
@@ -376,16 +443,16 @@ class DuckLakeStore:
             raise
         return self.current_snapshot_id()
 
-    def query_snapshot_summary(self, version: int) -> tuple[int, float]:
+    def query_snapshot_summary(self, version: int) -> tuple[int, Decimal]:
         row = self._con.execute(
             f"""
-            SELECT COUNT(*), ROUND(COALESCE(SUM(cost_usd), 0.0), 2)
+            SELECT COUNT(*), COALESCE(SUM(cost_usd), CAST(0 AS DECIMAL(18, 4)))
             FROM {self._usage_fqn} AT (VERSION => {int(version)})
             """
         ).fetchone()
         if row is None:
-            return (0, 0.0)
-        return (int(row[0]), float(row[1]))
+            return (0, ZERO)
+        return (int(row[0]), _to_dec(row[1]))
 
     def read_table_changes(
         self,
@@ -394,7 +461,7 @@ class DuckLakeStore:
     ) -> list[ChangeFeedRow]:
         rows = self._con.execute(
             f"""
-            SELECT snapshot_id, change_type, event_id, team, service, ROUND(cost_usd, 2)
+            SELECT snapshot_id, change_type, event_id, team, service, cost_usd
             FROM ducklake_table_changes(
                 '{self.catalog_name}',
                 '{self.schema_name}',
@@ -412,7 +479,7 @@ class DuckLakeStore:
                 event_id=int(r[2]),
                 team=str(r[3]),
                 service=str(r[4]),
-                cost_usd=float(r[5]),
+                cost_usd=_to_dec(r[5]),
             )
             for r in rows
         ]
@@ -443,7 +510,7 @@ class DuckLakeStore:
                         ev.unit_price_usd,
                         ev.cost_usd,
                         ev.billing_cycle,
-                        cost_centers.get(ev.team, "cc-unassigned"),
+                        cost_centers.get(ev.team, "cc-unallocated"),
                     )
                     for ev in events
                 ],
@@ -585,25 +652,22 @@ class DuckLakeStore:
 
             ro_fqn = f"ro_pinned.{self.schema_name}.usage_events"
             p_before = pinned_reader.execute(
-                f"SELECT COUNT(*), ROUND(SUM(cost_usd), 2) FROM {ro_fqn}"
+                f"SELECT COUNT(*), COALESCE(SUM(cost_usd), CAST(0 AS DECIMAL(18, 4))) FROM {ro_fqn}"
             ).fetchone()
             pinned_rows_before = int(p_before[0]) if p_before else 0
-            pinned_cost_before = float(p_before[1]) if p_before else 0.0
+            pinned_cost_before = _to_dec(p_before[1]) if p_before else ZERO
 
-            # Live writer commits new events while pinned reader stays open
             self.insert_tagged_events(new_events, cost_centers)
             self._con.execute(f"CALL ducklake_flush_inlined_data('{self.catalog_name}')")
             writer_rows = self.count_usage_rows()
             writer_cost = self.total_usage_cost()
 
-            # Pinned reader remains isolated at pinned_version
             p_after = pinned_reader.execute(
-                f"SELECT COUNT(*), ROUND(SUM(cost_usd), 2) FROM {ro_fqn}"
+                f"SELECT COUNT(*), COALESCE(SUM(cost_usd), CAST(0 AS DECIMAL(18, 4))) FROM {ro_fqn}"
             ).fetchone()
             pinned_rows_after = int(p_after[0]) if p_after else 0
-            pinned_cost_after = float(p_after[1]) if p_after else 0.0
+            pinned_cost_after = _to_dec(p_after[1]) if p_after else ZERO
 
-            # Verify READ_ONLY blocks writes
             write_blocked = False
             try:
                 pinned_reader.execute(
@@ -614,15 +678,14 @@ class DuckLakeStore:
             except duckdb.Error:
                 write_blocked = True
 
-            # Fresh unpinned READ_ONLY reader immediately sees latest committed state
             latest_opts = self._config.build_attach_options(read_only=True)
             fresh_reader.execute(f"ATTACH '{uri}' AS ro_latest ({latest_opts})")
             f_row = fresh_reader.execute(
-                f"SELECT COUNT(*), ROUND(SUM(cost_usd), 2) "
+                f"SELECT COUNT(*), COALESCE(SUM(cost_usd), CAST(0 AS DECIMAL(18, 4))) "
                 f"FROM ro_latest.{self.schema_name}.usage_events"
             ).fetchone()
             fresh_rows = int(f_row[0]) if f_row else 0
-            fresh_cost = float(f_row[1]) if f_row else 0.0
+            fresh_cost = _to_dec(f_row[1]) if f_row else ZERO
 
             return IsolationOutcome(
                 pinned_snapshot=pinned_version,
@@ -639,6 +702,176 @@ class DuckLakeStore:
         finally:
             fresh_reader.close()
             pinned_reader.close()
+
+    def verify_idempotent_replay_and_adjustment(
+        self,
+        replay_events: list[UsageEvent],
+        adjustment: BillingAdjustment,
+        untagged_events: list[UsageEvent],
+    ) -> ReplayAdjustmentOutcome:
+        rows_before = self.count_usage_rows()
+        cost_before = self.total_usage_cost()
+        existing_ids = self.existing_event_ids()
+
+        # 1. Idempotent replay: filter out already-committed event_ids so re-delivery is a no-op
+        new_from_replay = [ev for ev in replay_events if ev.event_id not in existing_ids]
+        skipped = len(replay_events) - len(new_from_replay)
+        if new_from_replay:
+            self.insert_tagged_events(new_from_replay, {})
+
+        rows_after_replay = self.count_usage_rows()
+        cost_after_replay = self.total_usage_cost()
+        replay_drift = (cost_after_replay - cost_before).quantize(QUANT)
+
+        # 2. Append-only late-arriving credit adjustment for a closed cycle (no historical mutation)
+        closed_before = self._con.execute(
+            f"""
+            SELECT COALESCE(SUM(cost_usd), CAST(0 AS DECIMAL(18, 4)))
+            FROM {self._usage_fqn}
+            WHERE billing_cycle = ?
+            """,
+            [adjustment.closed_cycle],
+        ).fetchone()
+        closed_cost_before = _to_dec(closed_before[0]) if closed_before else ZERO
+
+        budget_before_row = self._con.execute(
+            f"SELECT allocated_spend_usd FROM {self._budgets_fqn} WHERE team = ?",
+            [adjustment.team],
+        ).fetchone()
+        budget_before = _to_dec(budget_before_row[0]) if budget_before_row else ZERO
+
+        self._con.execute("BEGIN TRANSACTION")
+        try:
+            self._con.execute(
+                f"INSERT INTO {self._adjustments_fqn} VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    adjustment.adjustment_id,
+                    adjustment.original_event_id,
+                    adjustment.team,
+                    adjustment.service,
+                    adjustment.adjustment_usd,
+                    adjustment.closed_cycle,
+                    adjustment.posting_cycle,
+                    adjustment.reason,
+                ],
+            )
+            self._con.execute(
+                f"""
+                UPDATE {self._budgets_fqn}
+                SET allocated_spend_usd = allocated_spend_usd + ?
+                WHERE team = ?
+                """,
+                [adjustment.adjustment_usd, adjustment.team],
+            )
+            self._con.execute("COMMIT")
+        except Exception:
+            self._con.execute("ROLLBACK")
+            raise
+
+        closed_after = self._con.execute(
+            f"""
+            SELECT COALESCE(SUM(cost_usd), CAST(0 AS DECIMAL(18, 4)))
+            FROM {self._usage_fqn}
+            WHERE billing_cycle = ?
+            """,
+            [adjustment.closed_cycle],
+        ).fetchone()
+        closed_cost_after = _to_dec(closed_after[0]) if closed_after else ZERO
+        closed_mutated = 0 if closed_cost_before == closed_cost_after else 1
+
+        budget_after_row = self._con.execute(
+            f"SELECT allocated_spend_usd FROM {self._budgets_fqn} WHERE team = ?",
+            [adjustment.team],
+        ).fetchone()
+        budget_after = _to_dec(budget_after_row[0]) if budget_after_row else ZERO
+        budget_delta = (budget_after - budget_before).quantize(QUANT)
+
+        # 3. Untagged resource fallback hygiene -> routes to 'cc-unallocated'
+        if untagged_events:
+            self.insert_tagged_events(untagged_events, {})
+        unalloc_row = self._con.execute(
+            f"SELECT COUNT(*) FROM {self._usage_fqn} WHERE cost_center = 'cc-unallocated'"
+        ).fetchone()
+        unallocated_rows = int(unalloc_row[0]) if unalloc_row else 0
+
+        # 4. Exact DECIMAL(18, 4) penny-free arithmetic proof inside DuckLake SQL
+        dec_row = self._con.execute(
+            "SELECT CAST(0.1000 AS DECIMAL(18, 4)) + CAST(0.2000 AS DECIMAL(18, 4)) "
+            "= CAST(0.3000 AS DECIMAL(18, 4))"
+        ).fetchone()
+        exact_dec_ok = bool(dec_row[0]) if dec_row else False
+
+        return ReplayAdjustmentOutcome(
+            replayed_rows_submitted=len(replay_events),
+            duplicate_rows_skipped=skipped,
+            rows_inserted_on_replay=rows_after_replay - rows_before,
+            spend_drift_on_replay_usd=replay_drift,
+            closed_cycle_rows_mutated=closed_mutated,
+            adjustment_recorded_usd=adjustment.adjustment_usd,
+            budget_delta_applied_usd=budget_delta,
+            exact_decimal_check_passed=exact_dec_ok,
+            unallocated_fallback_rows=unallocated_rows,
+        )
+
+    def verify_conflict_retry_orphan_gc_and_pruning(
+        self,
+        retry_policy: RetryPolicy,
+        pruned_cycle: str,
+    ) -> ResiliencePruningOutcome:
+        # 1. Exercise ExponentialBackoffRetryPolicy across 2 transient OCC conflicts + live flush
+        attempts_seen = 0
+
+        def _flaky_commit() -> int:
+            nonlocal attempts_seen
+            attempts_seen += 1
+            if attempts_seen < 3:
+                raise TransientCatalogConflictError(
+                    "TransactionContext Error: simulated concurrent snapshot conflict"
+                )
+            self._con.execute(f"CALL ducklake_flush_inlined_data('{self.catalog_name}')")
+            return self.current_snapshot_id()
+
+        _, attempts_used = retry_policy.execute(_flaky_commit)
+
+        # 2. Simulate crashed writer leaving an untracked orphan Parquet file
+        orphan_dir = (
+            self._config.data_path
+            / self.schema_name
+            / "usage_events"
+            / f"billing_cycle={pruned_cycle}"
+        )
+        orphan_dir.mkdir(parents=True, exist_ok=True)
+        orphan_file = orphan_dir / "orphan-crashed-writer.parquet"
+        orphan_file.write_bytes(b"PAR1untracked_orphan_parquetPAR1")
+
+        deleted_orphans = self._con.execute(
+            f"CALL ducklake_delete_orphaned_files('{self.catalog_name}', cleanup_all => true)"
+        ).fetchall()
+
+        # 3. Verify live metadata-level partition pruning via EXPLAIN (ANALYZE, FORMAT JSON)
+        full_raw = self._con.execute(
+            f"EXPLAIN (ANALYZE, FORMAT JSON) SELECT SUM(cost_usd) FROM {self._usage_fqn}"
+        ).fetchone()
+        pruned_raw = self._con.execute(
+            f"EXPLAIN (ANALYZE, FORMAT JSON) SELECT SUM(cost_usd) FROM {self._usage_fqn} "
+            f"WHERE billing_cycle = '{pruned_cycle}'"
+        ).fetchone()
+
+        full_files = _extract_total_files_read(json.loads(str(full_raw[1]))) if full_raw else 0
+        pruned_files = (
+            _extract_total_files_read(json.loads(str(pruned_raw[1]))) if pruned_raw else 0
+        )
+
+        return ResiliencePruningOutcome(
+            retry_attempts_used=attempts_used,
+            retry_recovered=attempts_used == 3,
+            orphan_files_deleted=len(deleted_orphans),
+            full_scan_files_read=full_files,
+            pruned_scan_files_read=pruned_files,
+            files_pruned=max(0, full_files - pruned_files),
+            pruned_cycle=pruned_cycle,
+            rows_preserved=self.count_usage_rows(),
+        )
 
     def table_file_stats(self, table_name: str) -> TableFileStats:
         rows = self._con.execute(
@@ -658,7 +891,7 @@ class DuckLakeStore:
             if table_name == "usage_events"
             else len(self.get_team_budgets())
         )
-        total_cost = self.total_usage_cost() if table_name == "usage_events" else 0.0
+        total_cost = self.total_usage_cost() if table_name == "usage_events" else ZERO
         return TableFileStats(
             table_name=str(table_name),
             file_count=int(file_count),

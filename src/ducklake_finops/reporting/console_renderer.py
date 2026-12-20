@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ class RichConsoleRenderer:
     """Renders enterprise DuckLake benchmark, health, and maintenance reports."""
 
     def __init__(self, console: Console | None = None) -> None:
-        self._console = console or Console(width=112)
+        self._console = console or Console(width=116)
 
     def render(self, report: BenchmarkReport) -> None:
         self._render_header(self._console, report)
@@ -74,7 +75,7 @@ class RichConsoleRenderer:
         table.add_row("Snapshots Expired", str(outcome.snapshots_expired))
         table.add_row("Old Parquet Files Cleaned", str(outcome.old_files_cleaned))
         table.add_row("Rows Preserved", str(outcome.rows_preserved))
-        table.add_row("Total Spend Preserved (USD)", f"{outcome.total_cost_usd:,.2f}")
+        table.add_row("Total Spend Preserved (USD)", f"{outcome.total_cost_usd:,.4f}")
         self._console.print(table)
 
     def export_snapshots(
@@ -88,7 +89,7 @@ class RichConsoleRenderer:
         output_dir.mkdir(parents=True, exist_ok=True)
         written: list[Path] = []
 
-        # Snapshot 1: Scenarios 1 & 2 (Contracts/Quarantine/ACID + Time Travel/CDF)
+        # Snapshot 1: Scenarios 1 & 2
         c1 = Console(record=True, width=116, force_terminal=True)
         self._render_header(c1, report)
         for res in report.results[0:2]:
@@ -104,7 +105,7 @@ class RichConsoleRenderer:
         )
         written.append(p1)
 
-        # Snapshot 2: Scenarios 3 & 4 (Schema Evolution + Partitioning & Inlining)
+        # Snapshot 2: Scenarios 3 & 4
         c2 = Console(record=True, width=116, force_terminal=True)
         for res in report.results[2:4]:
             self._render_scenario_panel(c2, res)
@@ -119,7 +120,7 @@ class RichConsoleRenderer:
         )
         written.append(p2)
 
-        # Snapshot 3: Scenarios 5 & 6 (Storage Lifecycle + Concurrent Snapshot Isolation)
+        # Snapshot 3: Scenarios 5 & 6
         c3 = Console(record=True, width=116, force_terminal=True)
         for res in report.results[4:6]:
             self._render_scenario_panel(c3, res)
@@ -134,20 +135,35 @@ class RichConsoleRenderer:
         )
         written.append(p3)
 
-        # Snapshot 4: Full 6-Scenario Scorecard + Operational Health Check
+        # Snapshot 4: Scenarios 7 & 8 (Forum Hardening: Replay/Decimal + Retry/Orphan/Pruning)
         c4 = Console(record=True, width=116, force_terminal=True)
-        self._render_catalog_summary(c4, report)
-        self._render_health_table(c4, health)
-        p4 = output_dir / "04-scorecard-and-health.png"
+        for res in report.results[6:8]:
+            self._render_scenario_panel(c4, res)
+        p4 = output_dir / "04-replay-and-resilience.png"
         self._svg_to_png(
             c4.export_svg(
-                title="DuckLake 1.1 — Enterprise Scorecard & Catalog Health",
+                title="DuckLake 1.1 — Idempotent Replay, Retry, Orphan GC & Pruning",
                 theme=CLEAN_LIGHT_THEME,
             ),
             p4,
             cairosvg,
         )
         written.append(p4)
+
+        # Snapshot 5: Full 8-Scenario Scorecard + Operational Catalog Health
+        c5 = Console(record=True, width=116, force_terminal=True)
+        self._render_catalog_summary(c5, report)
+        self._render_health_table(c5, health)
+        p5 = output_dir / "05-scorecard-and-health.png"
+        self._svg_to_png(
+            c5.export_svg(
+                title="DuckLake 1.1 — Enterprise 8-Scenario Scorecard & Health",
+                theme=CLEAN_LIGHT_THEME,
+            ),
+            p5,
+            cairosvg,
+        )
+        written.append(p5)
 
         return written
 
@@ -171,8 +187,8 @@ class RichConsoleRenderer:
                 f"[bold blue]DuckLake 1.1 Enterprise FinOps Billing Ledger POC[/bold blue]\n"
                 f"Engine: DuckDB {report.duckdb_version} + DuckLake 1.1  |  "
                 f"Backend: {report.catalog_backend.upper()} (WAL)  |  "
-                f"Catalog: {report.catalog_name}.{report.schema_name}\n"
-                f"Status: {status}",
+                f"Precision: DECIMAL(18,4)\n"
+                f"Catalog: {report.catalog_name}.{report.schema_name}  |  Status: {status}",
                 border_style="blue",
                 box=box.ROUNDED,
             )
@@ -190,7 +206,12 @@ class RichConsoleRenderer:
         table.add_column("Metric", style="cyan", ratio=2)
         table.add_column("Verified Value", style="bold", justify="right", ratio=1)
         for key, value in result.metrics.items():
-            formatted = f"{value:,.2f}" if isinstance(value, float) else str(value)
+            if isinstance(value, Decimal):
+                formatted = f"{value:,.4f}"
+            elif isinstance(value, float):
+                formatted = f"{value:,.2f}"
+            else:
+                formatted = str(value)
             table.add_row(key.replace("_", " "), formatted)
 
         detail_lines = "\n".join(f"• {line}" for line in result.details)
@@ -207,7 +228,7 @@ class RichConsoleRenderer:
     @staticmethod
     def _render_catalog_summary(console: Console, report: BenchmarkReport) -> None:
         scorecard = Table(
-            title="Verified DuckLake 1.1 Enterprise Scenario Scorecard",
+            title="Verified DuckLake 1.1 Enterprise 8-Scenario Scorecard",
             box=box.ROUNDED,
             header_style="bold blue",
             expand=True,
@@ -239,9 +260,10 @@ class RichConsoleRenderer:
         table.add_row("DuckDB Engine", report.duckdb_version)
         table.add_row("Active Catalog Snapshots", str(report.snapshot_count))
         table.add_row("usage_events Row Count", str(report.usage_rows))
-        table.add_row("usage_events Total Spend (USD)", f"{report.total_spend_usd:,.2f}")
+        table.add_row("usage_events Total Spend (USD)", f"{report.total_spend_usd:,.4f}")
         table.add_row("usage_events Parquet Data Files", str(report.usage_files))
         table.add_row("usage_events Delete Files", str(report.usage_delete_files))
         table.add_row("quarantined_events Dead-Letter Rows", str(report.quarantined_rows))
+        table.add_row("billing_adjustments Credit/Debit Rows", str(report.adjustment_rows))
         table.add_row("team_budgets Row Count", str(report.budget_rows))
         console.print(table)

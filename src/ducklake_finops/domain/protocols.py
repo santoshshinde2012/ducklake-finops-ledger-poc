@@ -1,21 +1,34 @@
 from __future__ import annotations
 
-from typing import Protocol
+from collections.abc import Callable
+from decimal import Decimal
+from typing import Protocol, TypeVar
 
 from ducklake_finops.domain.models import (
     BenchmarkReport,
+    BillingAdjustment,
     ChangeFeedRow,
     ContractValidationResult,
     HealthReport,
     IsolationOutcome,
     LifecycleOutcome,
     QuarantinedEvent,
+    ReplayAdjustmentOutcome,
+    ResiliencePruningOutcome,
     ScenarioResult,
     SnapshotRecord,
     TableFileStats,
     TeamBudget,
     UsageEvent,
 )
+
+T = TypeVar("T")
+
+
+class RetryPolicy(Protocol):
+    """Retry strategy for transient catalog lock or OCC conflict errors."""
+
+    def execute(self, operation: Callable[[], T]) -> tuple[T, int]: ...
 
 
 class LedgerDataGenerator(Protocol):
@@ -71,11 +84,13 @@ class LakehouseCatalog(Protocol):
 
     def count_usage_rows(self) -> int: ...
 
-    def total_usage_cost(self) -> float: ...
+    def total_usage_cost(self) -> Decimal: ...
 
     def existing_event_ids(self) -> set[int]: ...
 
     def count_quarantined_rows(self) -> int: ...
+
+    def count_adjustment_rows(self) -> int: ...
 
     def get_team_budgets(self) -> list[TeamBudget]: ...
 
@@ -100,12 +115,12 @@ class TimeTravelReader(Protocol):
     def apply_billing_adjustments(
         self,
         reprice_service: str,
-        rate_multiplier: float,
+        rate_multiplier: Decimal,
         delete_count: int,
         late_events: list[UsageEvent],
     ) -> int: ...
 
-    def query_snapshot_summary(self, version: int) -> tuple[int, float]: ...
+    def query_snapshot_summary(self, version: int) -> tuple[int, Decimal]: ...
 
     def read_table_changes(
         self,
@@ -170,6 +185,27 @@ class IsolationVerifier(Protocol):
         new_events: list[UsageEvent],
         cost_centers: dict[str, str],
     ) -> IsolationOutcome: ...
+
+
+class ReplayAdjustmentManager(Protocol):
+    """Idempotent replay, late-arriving credit adjustments, and exact Decimal verification."""
+
+    def verify_idempotent_replay_and_adjustment(
+        self,
+        replay_events: list[UsageEvent],
+        adjustment: BillingAdjustment,
+        untagged_events: list[UsageEvent],
+    ) -> ReplayAdjustmentOutcome: ...
+
+
+class ResiliencePruningVerifier(Protocol):
+    """Conflict retry recovery, orphan Parquet file GC, and live partition pruning proof."""
+
+    def verify_conflict_retry_orphan_gc_and_pruning(
+        self,
+        retry_policy: RetryPolicy,
+        pruned_cycle: str,
+    ) -> ResiliencePruningOutcome: ...
 
 
 class Scenario(Protocol):

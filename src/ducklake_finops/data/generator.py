@@ -1,19 +1,23 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from ducklake_finops.domain.models import TeamBudget, UsageEvent
 
-TEAMS: tuple[tuple[str, float, str], ...] = (
-    ("platform", 45000.0, "tier-1"),
-    ("data-eng", 60000.0, "tier-1"),
-    ("ml-infra", 95000.0, "tier-1"),
-    ("product-api", 35000.0, "tier-2"),
+QUANT = Decimal("0.0001")
+
+TEAMS: tuple[tuple[str, Decimal, str], ...] = (
+    ("platform", Decimal("45000.0000"), "tier-1"),
+    ("data-eng", Decimal("60000.0000"), "tier-1"),
+    ("ml-infra", Decimal("95000.0000"), "tier-1"),
+    ("product-api", Decimal("35000.0000"), "tier-2"),
 )
 
-SERVICES: tuple[tuple[str, float], ...] = (
-    ("compute", 1.25),
-    ("gpu-training", 4.80),
-    ("object-storage", 0.35),
-    ("managed-sql", 2.10),
+SERVICES: tuple[tuple[str, Decimal], ...] = (
+    ("compute", Decimal("1.2500")),
+    ("gpu-training", Decimal("4.8000")),
+    ("object-storage", Decimal("0.3500")),
+    ("managed-sql", Decimal("2.1000")),
 )
 
 REGIONS: tuple[str, ...] = ("us-east", "eu-west", "ap-south")
@@ -27,14 +31,14 @@ COST_CENTERS: dict[str, str] = {
 
 
 class SyntheticFinOpsGenerator:
-    """Deterministic generator for synthetic FinOps usage events and team budgets."""
+    """Deterministic generator for synthetic FinOps usage events using exact Decimal math."""
 
     def generate_initial_budgets(self) -> list[TeamBudget]:
         return [
             TeamBudget(
                 team=team,
                 budget_cap_usd=cap,
-                allocated_spend_usd=0.0,
+                allocated_spend_usd=Decimal("0.0000"),
                 owner_tier=tier,
             )
             for team, cap, tier in TEAMS
@@ -48,8 +52,10 @@ class SyntheticFinOpsGenerator:
             team = TEAMS[idx % len(TEAMS)][0]
             service, unit_price = SERVICES[(idx // len(TEAMS)) % len(SERVICES)]
             region = REGIONS[idx % len(REGIONS)]
-            usage_units = round(12.0 + ((idx * 7) % 35) + 0.5 * (idx % 4), 2)
-            cost_usd = round(usage_units * unit_price, 2)
+            units = (
+                Decimal("12") + Decimal((idx * 7) % 35) + Decimal("0.5") * Decimal(idx % 4)
+            ).quantize(QUANT)
+            cost_usd = (units * unit_price).quantize(QUANT)
             billing_cycle = cycles[idx % len(cycles)]
             events.append(
                 UsageEvent(
@@ -57,7 +63,7 @@ class SyntheticFinOpsGenerator:
                     team=team,
                     service=service,
                     region=region,
-                    usage_units=usage_units,
+                    usage_units=units,
                     unit_price_usd=unit_price,
                     cost_usd=cost_usd,
                     billing_cycle=billing_cycle,
@@ -82,15 +88,15 @@ class SyntheticFinOpsGenerator:
             event_id = start_id + offset
             team = TEAMS[offset % len(TEAMS)][0]
             region = REGIONS[offset % len(REGIONS)]
-            usage_units = round(18.0 + (offset * 3.5), 2)
-            cost_usd = round(usage_units * unit_price, 2)
+            units = (Decimal("18") + Decimal(offset) * Decimal("3.5")).quantize(QUANT)
+            cost_usd = (units * unit_price).quantize(QUANT)
             events.append(
                 UsageEvent(
                     event_id=event_id,
                     team=team,
                     service=service,
                     region=region,
-                    usage_units=usage_units,
+                    usage_units=units,
                     unit_price_usd=unit_price,
                     cost_usd=cost_usd,
                     billing_cycle=billing_cycle,

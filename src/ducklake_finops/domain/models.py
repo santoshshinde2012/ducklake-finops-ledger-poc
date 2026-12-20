@@ -1,20 +1,35 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 
 @dataclass(frozen=True, slots=True)
 class UsageEvent:
-    """Single synthetic cloud usage billing event."""
+    """Single synthetic cloud usage billing event with exact fixed-point USD amounts."""
 
     event_id: int
     team: str
     service: str
     region: str
-    usage_units: float
-    unit_price_usd: float
-    cost_usd: float
+    usage_units: Decimal
+    unit_price_usd: Decimal
+    cost_usd: Decimal
     billing_cycle: str
+
+
+@dataclass(frozen=True, slots=True)
+class BillingAdjustment:
+    """Append-only credit or debit correction referencing an earlier finalized event."""
+
+    adjustment_id: int
+    original_event_id: int
+    team: str
+    service: str
+    adjustment_usd: Decimal
+    closed_cycle: str
+    posting_cycle: str
+    reason: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,7 +39,7 @@ class QuarantinedEvent:
     event_id: int
     team: str
     service: str
-    cost_usd: float
+    cost_usd: Decimal
     reason_code: str
     reason_detail: str
 
@@ -42,8 +57,8 @@ class TeamBudget:
     """Budget cap and tracked spend for one engineering team."""
 
     team: str
-    budget_cap_usd: float
-    allocated_spend_usd: float
+    budget_cap_usd: Decimal
+    allocated_spend_usd: Decimal
     owner_tier: str
 
 
@@ -63,7 +78,7 @@ class TableFileStats:
     file_count: int
     delete_file_count: int
     row_count: int
-    total_cost_usd: float
+    total_cost_usd: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +90,7 @@ class ChangeFeedRow:
     event_id: int
     team: str
     service: str
-    cost_usd: float
+    cost_usd: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +105,7 @@ class LifecycleOutcome:
     snapshots_expired: int
     old_files_cleaned: int
     rows_preserved: int
-    total_cost_usd: float
+    total_cost_usd: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,14 +114,43 @@ class IsolationOutcome:
 
     pinned_snapshot: int
     pinned_rows_before_write: int
-    pinned_cost_before_write: float
+    pinned_cost_before_write: Decimal
     writer_rows_after_commit: int
-    writer_cost_after_commit: float
+    writer_cost_after_commit: Decimal
     pinned_rows_after_write: int
-    pinned_cost_after_write: float
+    pinned_cost_after_write: Decimal
     fresh_reader_rows: int
-    fresh_reader_cost: float
+    fresh_reader_cost: Decimal
     read_only_write_blocked: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ReplayAdjustmentOutcome:
+    """Verified metrics for idempotent export replay, credit adjustment, and exact Decimal math."""
+
+    replayed_rows_submitted: int
+    duplicate_rows_skipped: int
+    rows_inserted_on_replay: int
+    spend_drift_on_replay_usd: Decimal
+    closed_cycle_rows_mutated: int
+    adjustment_recorded_usd: Decimal
+    budget_delta_applied_usd: Decimal
+    exact_decimal_check_passed: bool
+    unallocated_fallback_rows: int
+
+
+@dataclass(frozen=True, slots=True)
+class ResiliencePruningOutcome:
+    """Verified metrics for transient conflict retry, orphan GC, and partition pruning."""
+
+    retry_attempts_used: int
+    retry_recovered: bool
+    orphan_files_deleted: int
+    full_scan_files_read: int
+    pruned_scan_files_read: int
+    files_pruned: int
+    pruned_cycle: str
+    rows_preserved: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,8 +167,9 @@ class HealthReport:
     usage_files: int
     usage_delete_files: int
     quarantined_rows: int
+    adjustment_rows: int
     budget_rows: int
-    total_spend_usd: float
+    total_spend_usd: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +180,7 @@ class ScenarioResult:
     title: str
     passed: bool
     summary: str
-    metrics: dict[str, str | int | float] = field(default_factory=dict)
+    metrics: dict[str, str | int | float | Decimal] = field(default_factory=dict)
     details: tuple[str, ...] = ()
 
 
@@ -153,6 +198,7 @@ class BenchmarkReport:
     final_usage_stats: TableFileStats
     final_budget_rows: int
     final_quarantined_rows: int
+    final_adjustment_rows: int
 
     @property
     def all_passed(self) -> bool:
