@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 
+from ducklake_finops.benchmarks.suite import DuckLakeBenchmarkSuite
 from ducklake_finops.catalog.ducklake_store import DuckLakeStore
 from ducklake_finops.catalog.retry import ExponentialBackoffRetryPolicy
 from ducklake_finops.config import LedgerConfig
@@ -44,6 +45,10 @@ class ApplicationContainer:
         self.validator = FinOpsContractValidator()
         self.renderer = RichConsoleRenderer()
         self.manifest_exporter = ManifestExporter()
+        self.benchmark_suite = DuckLakeBenchmarkSuite(
+            work_dir=config.work_dir.parent / "benchmarks",
+            generator=self.generator,
+        )
 
         scenarios = (
             AcidRollbackScenario(

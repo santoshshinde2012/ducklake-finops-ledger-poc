@@ -87,6 +87,12 @@ Every snapshot below is rendered directly from live `ducklake-finops snapshot` t
 
 *All eight enterprise scenarios pass with healthy catalog state: 14 active snapshots, 302 usage rows, **USD 18,138.7050** exact total spend, 5 Parquet data files, 0 delete files, 3 quarantined dead-letter rows, 1 credit adjustment row, and 4 team budgets.*
 
+### 6. Live Empirical Benchmark Suite (`make benchmark`)
+
+![DuckLake 1.1 Live Empirical Benchmark Suite](docs/images/06-benchmarks.png)
+
+*Live measurements on DuckDB 2.0.1 + DuckLake 1.1: Data Inlining absorbs 50 micro-batches with **0** tiny Parquet files vs **50** files (84,249 bytes); `ducklake_merge_adjacent_files` cuts scan I/O from **50 → 1** file (**26.5%** faster median query); partition pruning skips **5 of 6** files (**83.3%** I/O reduction); and SQL catalog lookups across **54** snapshots complete in **4.87 ms**.*
+
 ---
 
 ## Verified Experiment Results
@@ -134,7 +140,10 @@ make health
 # 5. Run full storage lifecycle maintenance (rewrite, merge, expire, cleanup)
 make maintain
 
-# 6. Regenerate all 5 live PNG snapshots in docs/images/
+# 6. Run live empirical benchmarks (inlining, compaction, pruning, catalog)
+make benchmark
+
+# 7. Regenerate all 5 scenario PNG snapshots in docs/images/
 make snapshots
 ```
 
@@ -166,6 +175,8 @@ docker compose --profile postgres up --build --abort-on-container-exit
 ---
 
 ## Further Documentation
+
+- [`docs/benchmarks.md`](docs/benchmarks.md) — Repeatable live empirical benchmark results (data inlining, compaction, partition pruning, and catalog latency).
 
 - [`docs/production-pitfalls.md`](docs/production-pitfalls.md) — Real-world DuckLake and FinOps forum problems mapped to live-verified mitigations.
 - [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) — PostgreSQL + S3/GCS topology, concurrency model, maintenance cadence, security, runbooks, and Iceberg/Delta trade-offs.

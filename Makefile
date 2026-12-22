@@ -1,4 +1,4 @@
-.PHONY: install lint typecheck test run health maintain verify snapshots clean
+.PHONY: install lint typecheck test run benchmark health maintain verify snapshots clean
 
 VENV := .venv
 PYTHON := $(VENV)/bin/python
@@ -22,6 +22,9 @@ test:
 
 run:
 	$(PYTHON) -m ducklake_finops.cli run
+
+benchmark:
+	$(PYTHON) -m ducklake_finops.cli benchmark --output-png docs/images/06-benchmarks.png
 
 health:
 	$(PYTHON) -m ducklake_finops.cli health

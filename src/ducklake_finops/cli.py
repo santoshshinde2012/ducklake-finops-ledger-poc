@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
+from ducklake_finops.benchmarks.suite import DuckLakeBenchmarkSuite
 from ducklake_finops.config import LedgerConfig
 from ducklake_finops.container import ApplicationContainer
+from ducklake_finops.reporting.console_renderer import RichConsoleRenderer
 
 
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
@@ -68,6 +72,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Number of most recent snapshots to retain when expiring history.",
     )
 
+    bench_cmd = sub.add_parser(
+        "benchmark",
+        help="Run repeatable DuckLake 1.1 live benchmarks (inlining, compaction, pruning).",
+    )
+    _add_common_args(bench_cmd)
+    bench_cmd.add_argument(
+        "--output-png",
+        type=Path,
+        default=None,
+        help="Optional PNG path to export live benchmark terminal output.",
+    )
+    bench_cmd.add_argument(
+        "--json-out",
+        type=Path,
+        default=Path(".artifacts/benchmarks.json"),
+        help="Path to write measured benchmark JSON results.",
+    )
+
     snap_cmd = sub.add_parser(
         "snapshot",
         help="Run all 6 scenarios and export live terminal output as 4 crisp PNG snapshots.",
@@ -103,6 +125,21 @@ def main(argv: list[str] | None = None) -> int:
         encrypted_parquet=base_cfg.encrypted_parquet,
         json_logs=bool(args.json_logs or base_cfg.json_logs),
     )
+
+    if args.command == "benchmark":
+        suite = DuckLakeBenchmarkSuite(work_dir=args.work_dir / "benchmarks")
+        bench_report = suite.run_all()
+        renderer = RichConsoleRenderer()
+        renderer.render_benchmarks(bench_report)
+        if args.json_out:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(
+                json.dumps(asdict(bench_report), indent=2) + "\n",
+                encoding="utf-8",
+            )
+        if args.output_png:
+            renderer.export_benchmark_snapshot(bench_report, args.output_png)
+        return 0
 
     if args.command == "health":
         container = ApplicationContainer(config=config, reset=False, read_only=True)

@@ -12,6 +12,7 @@ from rich.terminal_theme import TerminalTheme
 
 from ducklake_finops.domain.models import (
     BenchmarkReport,
+    BenchmarkSuiteReport,
     HealthReport,
     LifecycleOutcome,
     ScenarioResult,
@@ -267,3 +268,134 @@ class RichConsoleRenderer:
         table.add_row("billing_adjustments Credit/Debit Rows", str(report.adjustment_rows))
         table.add_row("team_budgets Row Count", str(report.budget_rows))
         console.print(table)
+
+    def render_benchmarks(self, report: BenchmarkSuiteReport) -> None:
+        self._render_benchmarks_to_console(self._console, report)
+
+    def export_benchmark_snapshot(
+        self,
+        report: BenchmarkSuiteReport,
+        output_path: Path,
+    ) -> Path:
+        import cairosvg
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        c = Console(record=True, width=116, force_terminal=True)
+        self._render_benchmarks_to_console(c, report)
+        self._svg_to_png(
+            c.export_svg(
+                title="DuckLake 1.1 — Live Empirical Benchmark Suite",
+                theme=CLEAN_LIGHT_THEME,
+            ),
+            output_path,
+            cairosvg,
+        )
+        return output_path
+
+    @staticmethod
+    def _render_benchmarks_to_console(
+        console: Console,
+        report: BenchmarkSuiteReport,
+    ) -> None:
+        console.print(
+            Panel.fit(
+                f"[bold blue]DuckLake 1.1 Empirical Benchmark Suite[/bold blue]\n"
+                f"Engine: DuckDB {report.duckdb_version} + DuckLake 1.1  |  "
+                f"Backend: {report.catalog_backend.upper()} (WAL)  |  "
+                f"Precision: DECIMAL(18,4)",
+                border_style="blue",
+                box=box.ROUNDED,
+            )
+        )
+
+        # 1. Data Inlining ON vs OFF
+        inl = report.inlining
+        t1 = Table(
+            title=(
+                f"1. Micro-Batch Ingestion ({inl.micro_batches} batches, "
+                f"{inl.total_rows} rows): Data Inlining ON vs OFF"
+            ),
+            box=box.ROUNDED,
+            header_style="bold blue",
+            expand=True,
+        )
+        t1.add_column("Mode", style="cyan")
+        t1.add_column("Wall Time (ms)", justify="right", style="bold")
+        t1.add_column("Parquet Files Created", justify="right", style="bold")
+        t1.add_column("Parquet Storage (bytes)", justify="right", style="bold")
+        t1.add_row(
+            "Inlining ON (limit=100)",
+            f"{inl.inlining_on_ms:,.2f}",
+            str(inl.files_inlining_on),
+            f"{inl.parquet_bytes_on:,}",
+        )
+        t1.add_row(
+            "Inlining OFF (limit=0)",
+            f"{inl.inlining_off_ms:,.2f}",
+            str(inl.files_inlining_off),
+            f"{inl.parquet_bytes_off:,}",
+        )
+        console.print(t1)
+
+        # 2. Compaction Before vs After
+        cmp = report.compaction
+        t2 = Table(
+            title="2. Query Latency & I/O: Uncompacted Micro-Batches vs Compacted Parquet",
+            box=box.ROUNDED,
+            header_style="bold blue",
+            expand=True,
+        )
+        t2.add_column("Storage State", style="cyan")
+        t2.add_column("Table Parquet Files", justify="right", style="bold")
+        t2.add_column("DUCKLAKE_SCAN Files Read", justify="right", style="bold")
+        t2.add_column("Median Query (ms)", justify="right", style="bold")
+        t2.add_row(
+            "Before Compaction",
+            str(cmp.files_before),
+            str(cmp.files_read_before),
+            f"{cmp.uncompacted_query_ms:,.3f}",
+        )
+        t2.add_row(
+            "After ducklake_merge_adjacent_files",
+            str(cmp.files_after),
+            str(cmp.files_read_after),
+            f"{cmp.compacted_query_ms:,.3f}",
+        )
+        console.print(t2)
+
+        # 3. Partition Pruning Speedup
+        pr = report.pruning
+        t3 = Table(
+            title=f"3. Metadata Partition Pruning ({pr.partition_count} billing_cycle partitions)",
+            box=box.ROUNDED,
+            header_style="bold blue",
+            expand=True,
+        )
+        t3.add_column("Query Pattern", style="cyan")
+        t3.add_column("DUCKLAKE_SCAN Files Read", justify="right", style="bold")
+        t3.add_column("Median Query (ms)", justify="right", style="bold")
+        t3.add_row(
+            "Unfiltered Full Aggregation",
+            str(pr.full_scan_files_read),
+            f"{pr.full_scan_ms:,.3f}",
+        )
+        t3.add_row(
+            f"Filtered (billing_cycle = '{pr.pruned_cycle}')",
+            str(pr.pruned_scan_files_read),
+            f"{pr.pruned_scan_ms:,.3f}",
+        )
+        console.print(t3)
+
+        # 4. SQL Catalog Metadata Lookup Latency
+        cat = report.catalog_latency
+        t4 = Table(
+            title=f"4. SQL Catalog Metadata Lookup Latency ({cat.snapshot_count} snapshots)",
+            box=box.ROUNDED,
+            header_style="bold blue",
+            expand=True,
+        )
+        t4.add_column("Catalog Metadata Query", style="cyan")
+        t4.add_column("Median Latency (ms)", justify="right", style="bold")
+        t4.add_row("ducklake_snapshots('lake')", f"{cat.snapshots_query_ms:,.3f}")
+        t4.add_row("ducklake_table_info('lake')", f"{cat.table_info_query_ms:,.3f}")
+        console.print(t4)

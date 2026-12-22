@@ -203,3 +203,62 @@ class BenchmarkReport:
     @property
     def all_passed(self) -> bool:
         return all(item.passed for item in self.results)
+
+
+@dataclass(frozen=True, slots=True)
+class InliningBenchmark:
+    """Measured micro-batch ingestion with Data Inlining ON vs OFF."""
+
+    micro_batches: int
+    total_rows: int
+    inlining_on_ms: float
+    inlining_off_ms: float
+    files_inlining_on: int
+    files_inlining_off: int
+    parquet_bytes_on: int
+    parquet_bytes_off: int
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionBenchmark:
+    """Measured query latency and scan I/O before vs after adjacent-file compaction."""
+
+    files_before: int
+    files_after: int
+    files_read_before: int
+    files_read_after: int
+    uncompacted_query_ms: float
+    compacted_query_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class PruningBenchmark:
+    """Measured unfiltered vs partition-filtered scan latency and files read."""
+
+    partition_count: int
+    pruned_cycle: str
+    full_scan_files_read: int
+    pruned_scan_files_read: int
+    full_scan_ms: float
+    pruned_scan_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogLatencyBenchmark:
+    """Measured SQL metadata catalog lookup latency across accumulated snapshots."""
+
+    snapshot_count: int
+    snapshots_query_ms: float
+    table_info_query_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class BenchmarkSuiteReport:
+    """Aggregated live empirical benchmark results on DuckDB + DuckLake 1.1."""
+
+    duckdb_version: str
+    catalog_backend: str
+    inlining: InliningBenchmark
+    compaction: CompactionBenchmark
+    pruning: PruningBenchmark
+    catalog_latency: CatalogLatencyBenchmark

@@ -6,6 +6,7 @@ from typing import Protocol, TypeVar
 
 from ducklake_finops.domain.models import (
     BenchmarkReport,
+    BenchmarkSuiteReport,
     BillingAdjustment,
     ChangeFeedRow,
     ContractValidationResult,
@@ -226,3 +227,9 @@ class ReportRenderer(Protocol):
     def render(self, report: BenchmarkReport) -> None: ...
 
     def render_health(self, report: HealthReport) -> None: ...
+
+
+class BenchmarkSuite(Protocol):
+    """Runs repeatable empirical benchmarks against a live DuckLake 1.1 runtime."""
+
+    def run_all(self) -> BenchmarkSuiteReport: ...
