@@ -177,7 +177,6 @@ docker compose --profile postgres up --build --abort-on-container-exit
 ## Further Documentation
 
 - [`docs/benchmarks.md`](docs/benchmarks.md) — Repeatable live empirical benchmark results (data inlining, compaction, partition pruning, and catalog latency).
-
-- [`docs/production-pitfalls.md`](docs/production-pitfalls.md) — Real-world DuckLake and FinOps forum problems mapped to live-verified mitigations.
-- [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) — PostgreSQL + S3/GCS topology, concurrency model, maintenance cadence, security, runbooks, and Iceberg/Delta trade-offs.
-- [`docs/research-notes.md`](docs/research-notes.md) — Candidate comparison and live-verified DuckLake 1.1 findings.
+- [`docs/production-pitfalls.md`](docs/production-pitfalls.md) — Real-world DuckLake and FinOps pitfalls mapped to live-verified mitigations.
+- [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) — PostgreSQL + S3/GCS topology, configuration reference, concurrency model, maintenance cadence, encryption boundaries, and runbooks.
+- [`docs/research-notes.md`](docs/research-notes.md) — Candidate evaluation, DuckLake 1.1 vs. Apache Iceberg v3 vs. Delta Lake 4.0 comparison, engine interoperability matrix, and catalog backend analysis.
