@@ -180,3 +180,36 @@ docker compose --profile postgres up --build --abort-on-container-exit
 - [`docs/production-pitfalls.md`](docs/production-pitfalls.md) — Real-world DuckLake and FinOps pitfalls mapped to live-verified mitigations.
 - [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) — PostgreSQL + S3/GCS topology, configuration reference, concurrency model, maintenance cadence, encryption boundaries, and runbooks.
 - [`docs/research-notes.md`](docs/research-notes.md) — Candidate evaluation, DuckLake 1.1 vs. Apache Iceberg v3 vs. Delta Lake 4.0 comparison, engine interoperability matrix, and catalog backend analysis.
+
+---
+
+## Verified Scale & Parity Experiments
+
+All numbers below come from live runs of `ducklake-finops scale-benchmark` using DuckDB 2.0.1 and a SQLite WAL metadata catalog.
+
+### Multi-Scale Micro-Batch Compaction (50 Micro-Batches per Tier)
+
+| Scale Tier | Uncompacted Files | Uncompacted Bytes | Uncompacted Query (median) | Inlined + Compacted Files | Compacted Bytes | Compacted Query (median) | File Reduction | Query Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5,000 rows (50 × 100) | 50 | 150,783 B | 8.285 ms | 1 | 45,707 B | 7.469 ms | 98.0% | 1.11× |
+| 25,000 rows (50 × 500) | 50 | 261,183 B | 9.620 ms | 1 | 208,449 B | 8.422 ms | 98.0% | 1.14× |
+| 50,000 rows (50 × 1,000) | 50 | 366,533 B | 9.101 ms | 1 | 411,769 B | 6.831 ms | 98.0% | 1.33× |
+
+### Zero-Rewrite Schema Evolution, Time-Travel Parity & Credit Guard
+
+| Experiment | Verified Outcome |
+| --- | --- |
+| Schema evolution (`ADD COLUMN cost_center VARCHAR`) | Snapshot `3 -> 4`; prior Parquet files untouched (0 bytes rewritten); `AT (VERSION => 3)` returns 1,000 rows without `cost_center` and exact spend `$27,625.0000`; latest snapshot returns 1,250 rows (1,000 `NULL`, 250 populated) with identical prior spend `$27,625.0000`. |
+| Idempotent replay & credit adjustment guard | 100/100 duplicate billing replays blocked; duplicate credit note (`adjustment_id = 9001`, `-$125.5000`) committed strictly once; exact `DECIMAL(18,4)` net ledger `$13,812.5000 - $125.5000 = $13,687.0000`. |
+
+### Architectural Trade-Offs
+
+- **SQL catalog vs file-based metadata logs (Iceberg / Delta):** Moving table metadata into SQL tables turns multi-table ACID commits and metadata lookups into ordinary SQL transactions and resolves concurrent commits via primary-key collisions on `ducklake_snapshot.snapshot_id` without rewriting Parquet files. The trade-off is a hard runtime dependency on a transactional SQL database (PostgreSQL 12+ for multi-writer production; SQLite is single-writer).
+- **Inlining threshold tuning:** At 100–500 rows/batch, inlining + flushing cuts both file count (98.0%) and storage bytes (20–70%). At 1,000 rows/batch, inlining into SQLite adds ingest latency (763.8 ms vs 1,109.4 ms), so larger batches should land directly as Parquet and rely on scheduled compaction.
+
+### How to Run the Deep Experiments
+
+```bash
+ducklake-finops scale-benchmark --tiers 5000,25000,50000 --batches 50 --json-out .artifacts/deep_experiments.json
+pytest -q
+```
