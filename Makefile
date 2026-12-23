@@ -1,10 +1,12 @@
-.PHONY: install lint typecheck test run benchmark health maintain verify snapshots clean
+.PHONY: setup install lint typecheck test run benchmark deep-experiments all health maintain verify snapshots clean
 
 VENV := .venv
 PYTHON := $(VENV)/bin/python
 PYTEST := $(VENV)/bin/pytest
 RUFF := $(VENV)/bin/ruff
 MYPY := $(VENV)/bin/mypy
+
+setup: install
 
 install:
 	uv venv $(VENV) --python 3.13
@@ -24,7 +26,14 @@ run:
 	$(PYTHON) -m ducklake_finops.cli run
 
 benchmark:
-	$(PYTHON) -m ducklake_finops.cli benchmark --output-png docs/images/06-benchmarks.png
+	$(PYTHON) -m ducklake_finops.cli benchmark
+	$(PYTHON) -m ducklake_finops.cli scale-benchmark --tiers 5000,25000,50000 --batches 50
+
+deep-experiments:
+	$(PYTHON) -m ducklake_finops.cli scale-benchmark --tiers 5000,25000,50000 --batches 50
+
+all:
+	$(PYTHON) scripts/run_all.py
 
 health:
 	$(PYTHON) -m ducklake_finops.cli health

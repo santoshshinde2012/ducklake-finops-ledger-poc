@@ -126,7 +126,11 @@ Every snapshot below is rendered directly from live `ducklake-finops snapshot` t
 
 ```bash
 # 1. Create virtual environment and install dependencies
-make install
+make setup
+
+# 2. Run the complete end-to-end workflow (scenarios + empirical & scale benchmarks)
+make all
+# or directly: .venv/bin/python scripts/run_all.py
 
 # 2. Run full quality gate: ruff lint + format, mypy --strict, pytest + coverage
 make verify

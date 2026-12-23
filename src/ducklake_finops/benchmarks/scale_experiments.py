@@ -11,10 +11,11 @@ import json
 import shutil
 import statistics
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Protocol, Sequence
+from typing import Protocol
 
 import duckdb
 
@@ -110,6 +111,13 @@ def _parquet_fingerprints(root: Path) -> dict[str, tuple[int, int]]:
         for p in sorted(root.rglob("*.parquet"))
         if p.is_file()
     }
+
+
+def _fetch_one(con: duckdb.DuckDBPyConnection, sql: str) -> tuple[object, ...]:
+    row = con.execute(sql).fetchone()
+    if row is None:
+        raise RuntimeError(f"Expected a row from query: {sql}")
+    return row
 
 
 def _median_query_ms(con: duckdb.DuckDBPyConnection, sql: str, runs: int = 7) -> float:
@@ -303,11 +311,7 @@ class ScaleCompactionBenchmark:
             if uncomp_files > 0
             else 0.0
         )
-        query_speedup_x = (
-            round(uncomp_query_ms / comp_query_ms, 2)
-            if comp_query_ms > 0
-            else 1.0
-        )
+        query_speedup_x = round(uncomp_query_ms / comp_query_ms, 2) if comp_query_ms > 0 else 1.0
         return ScaleTierResult(
             total_rows=actual_rows,
             batch_count=self._batch_count,
@@ -347,17 +351,17 @@ class SchemaTimeTravelParityExperiment:
         try:
             _insert_deterministic_batch(con, start_id=1, count=self._initial_rows)
             v_before = int(
-                con.execute("SELECT MAX(snapshot_id) FROM ducklake_snapshots('lake')").fetchone()[0]
+                str(_fetch_one(con, "SELECT MAX(snapshot_id) FROM ducklake_snapshots('lake')")[0])
             )
             prior_fp = _parquet_fingerprints(data_dir)
             hist_spend_before = Decimal(
-                str(con.execute("SELECT SUM(cost_usd) FROM lake.finops.usage_events").fetchone()[0])
+                str(_fetch_one(con, "SELECT SUM(cost_usd) FROM lake.finops.usage_events")[0])
             ).quantize(QUANT)
 
             # Metadata-only schema evolution: add nullable cost_center
             con.execute("ALTER TABLE lake.finops.usage_events ADD COLUMN cost_center VARCHAR")
             v_after_add = int(
-                con.execute("SELECT MAX(snapshot_id) FROM ducklake_snapshots('lake')").fetchone()[0]
+                str(_fetch_one(con, "SELECT MAX(snapshot_id) FROM ducklake_snapshots('lake')")[0])
             )
 
             # Insert post-evolution rows with cost_center populated
@@ -380,43 +384,52 @@ class SchemaTimeTravelParityExperiment:
                 """
             )
             v_after_insert = int(
-                con.execute("SELECT MAX(snapshot_id) FROM ducklake_snapshots('lake')").fetchone()[0]
+                str(_fetch_one(con, "SELECT MAX(snapshot_id) FROM ducklake_snapshots('lake')")[0])
             )
 
             after_fp = _parquet_fingerprints(data_dir)
-            prior_files_untouched = all(
-                after_fp.get(rel) == sig for rel, sig in prior_fp.items()
-            )
+            prior_files_untouched = all(after_fp.get(rel) == sig for rel, sig in prior_fp.items())
 
             # Query historical snapshot via time travel
             hist_desc = con.execute(
                 f"SELECT * FROM lake.finops.usage_events AT (VERSION => {v_before}) LIMIT 0"
             ).description
             hist_cols = [d[0] for d in hist_desc]
-            hist_count, hist_spend_tt = con.execute(
-                f"SELECT COUNT(*), SUM(cost_usd) FROM lake.finops.usage_events AT (VERSION => {v_before})"
-            ).fetchone()
+            hist_count_raw, hist_spend_tt = _fetch_one(
+                con,
+                "SELECT COUNT(*), SUM(cost_usd) FROM lake.finops.usage_events "
+                f"AT (VERSION => {v_before})",
+            )
             hist_spend_tt_dec = Decimal(str(hist_spend_tt)).quantize(QUANT)
 
             # Query latest snapshot
             latest_count = int(
-                con.execute("SELECT COUNT(*) FROM lake.finops.usage_events").fetchone()[0]
+                str(_fetch_one(con, "SELECT COUNT(*) FROM lake.finops.usage_events")[0])
             )
             null_cc = int(
-                con.execute(
-                    "SELECT COUNT(*) FROM lake.finops.usage_events WHERE cost_center IS NULL"
-                ).fetchone()[0]
+                str(
+                    _fetch_one(
+                        con,
+                        "SELECT COUNT(*) FROM lake.finops.usage_events WHERE cost_center IS NULL",
+                    )[0]
+                )
             )
             pop_cc = int(
-                con.execute(
-                    "SELECT COUNT(*) FROM lake.finops.usage_events WHERE cost_center IS NOT NULL"
-                ).fetchone()[0]
+                str(
+                    _fetch_one(
+                        con,
+                        "SELECT COUNT(*) FROM lake.finops.usage_events "
+                        "WHERE cost_center IS NOT NULL",
+                    )[0]
+                )
             )
             latest_prior_spend = Decimal(
                 str(
-                    con.execute(
-                        f"SELECT SUM(cost_usd) FROM lake.finops.usage_events WHERE event_id <= {self._initial_rows}"
-                    ).fetchone()[0]
+                    _fetch_one(
+                        con,
+                        "SELECT SUM(cost_usd) FROM lake.finops.usage_events "
+                        f"WHERE event_id <= {self._initial_rows}",
+                    )[0]
                 )
             ).quantize(QUANT)
 
@@ -426,7 +439,7 @@ class SchemaTimeTravelParityExperiment:
                 snapshot_after_insert=v_after_insert,
                 prior_file_count=len(prior_fp),
                 prior_files_untouched=prior_files_untouched,
-                historical_row_count=int(hist_count),
+                historical_row_count=int(str(hist_count_raw)),
                 latest_row_count=latest_count,
                 historical_has_cost_center=("cost_center" in hist_cols),
                 latest_null_cost_center_rows=null_cc,
@@ -492,7 +505,7 @@ class IdempotentCreditGuardExperiment:
                 """
             )
             final_event_rows = int(
-                con.execute("SELECT COUNT(*) FROM lake.finops.usage_events").fetchone()[0]
+                str(_fetch_one(con, "SELECT COUNT(*) FROM lake.finops.usage_events")[0])
             )
             duplicate_rows_blocked = self._replay_rows - (final_event_rows - self._initial_rows)
 
@@ -518,13 +531,18 @@ class IdempotentCreditGuardExperiment:
                 )
 
             credit_rows_committed = int(
-                con.execute("SELECT COUNT(*) FROM lake.finops.billing_adjustments").fetchone()[0]
+                str(_fetch_one(con, "SELECT COUNT(*) FROM lake.finops.billing_adjustments")[0])
             )
             gross_spend = Decimal(
-                str(con.execute("SELECT SUM(cost_usd) FROM lake.finops.usage_events").fetchone()[0])
+                str(_fetch_one(con, "SELECT SUM(cost_usd) FROM lake.finops.usage_events")[0])
             ).quantize(QUANT)
             total_credits = Decimal(
-                str(con.execute("SELECT COALESCE(SUM(amount_usd), 0) FROM lake.finops.billing_adjustments").fetchone()[0])
+                str(
+                    _fetch_one(
+                        con,
+                        "SELECT COALESCE(SUM(amount_usd), 0) FROM lake.finops.billing_adjustments",
+                    )[0]
+                )
             ).quantize(QUANT)
             net_ledger = (gross_spend + total_credits).quantize(QUANT)
 
