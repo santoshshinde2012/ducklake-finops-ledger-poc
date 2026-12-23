@@ -177,6 +177,18 @@ Every snapshot below is rendered directly from live `ducklake-finops snapshot` t
 
 *Live measurements on DuckDB 2.0.1 + DuckLake 1.1: Data Inlining absorbs 50 micro-batches with **0** tiny Parquet files vs **50** files (84,249 bytes); `ducklake_merge_adjacent_files` cuts scan I/O from **50 → 1** file; partition pruning skips **5 of 6** files (**83.3%** I/O reduction); and SQL catalog lookups across **54** snapshots stay in single-digit milliseconds.*
 
+### 7. Multi-Scale Micro-Batch Compaction & Inlining Trade-Off (5k / 25k / 50k Rows)
+
+![Multi-Scale Micro-Batch Compaction and Inlining Trade-Off](docs/images/07-scale-compaction-inlining.png)
+
+*Live `ducklake-finops e2e --deep-experiments` output across the **5,000**, **25,000**, and **50,000** row tiers (50 micro-batches each). Flushing the inlined rows and running `ducklake_merge_adjacent_files` compacts **50 → 1** Parquet file at every tier (**-98.0%** files), and the compacted table answers the aggregate query **1.19x**, **1.16x**, and **1.24x** faster. At the 1,000-row batch size, inlining adds ingest time (**679.8 → 1,100.8 ms**), so larger batches are better written straight to Parquet. Flush + merge takes **37.26 ms**, **87.16 ms**, and **156.59 ms**, and row parity passes at all three tiers (**3/3 equal**).*
+
+### 8. Zero-Rewrite Schema Evolution, Time-Travel Parity & Single-Commit Credit Guard
+
+![Zero-Rewrite Schema Evolution, Time-Travel Parity and Credit Guard](docs/images/08-schema-evolution-credit-guard.png)
+
+*Live `ducklake-finops e2e --verify-schema-and-credit-guard` output. `ADD COLUMN cost_center` is a zero-rewrite change: the historical read `AT (VERSION => 3)` returns **1,000** rows without `cost_center` and **1** file untouched, while the latest snapshot (**5**) returns **1,250** rows (**250** tagged, **1,000** `NULL`) with identical prior-period spend of **USD 27,625.0000** (**EXACT PARITY**). The replay guard blocks **100 / 100** duplicate billing replays, and the **USD -125.5000** credit note is committed only once across 2 attempts (**2 attempts → 1 committed**), leaving an exact net ledger balance of **USD 13,687.0000** (**USD 13,812.5000 - USD 125.5000**, **PASS**).*
+
 ---
 
 ## Verified Experiment Results
@@ -273,13 +285,15 @@ Across local runs, the compacted table answered the median aggregate query about
 │   ├── enterprise-architecture.md   PostgreSQL + S3/GCS production blueprint
 │   ├── production-pitfalls.md       Pitfall-to-mitigation matrix
 │   ├── research-notes.md            DuckLake, Iceberg, and Delta comparison notes
-│   └── images/                      Six terminal snapshots from live runs
+│   └── images/                      Eight terminal snapshots from live runs
 │       ├── 01-acid-and-time-travel.png
 │       ├── 02-schema-and-inlining.png
 │       ├── 03-lifecycle-and-isolation.png
 │       ├── 04-replay-and-resilience.png
 │       ├── 05-scorecard-and-health.png
-│       └── 06-benchmarks.png
+│       ├── 06-benchmarks.png
+│       ├── 07-scale-compaction-inlining.png
+│       └── 08-schema-evolution-credit-guard.png
 ├── src/ducklake_finops/
 │   ├── cli.py                       ducklake-finops command-line entry point
 │   ├── config.py                    Typed configuration
