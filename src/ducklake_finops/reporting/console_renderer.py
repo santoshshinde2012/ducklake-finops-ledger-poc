@@ -356,7 +356,7 @@ class RichConsoleRenderer:
             f"{cmp.uncompacted_query_ms:,.3f}",
         )
         t2.add_row(
-            "After ducklake_merge_adjacent_files",
+            "After compaction",
             str(cmp.files_after),
             str(cmp.files_read_after),
             f"{cmp.compacted_query_ms:,.3f}",
