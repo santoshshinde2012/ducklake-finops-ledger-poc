@@ -56,7 +56,7 @@ Enterprise architects should **not** choose DuckLake when:
 
 | Catalog Backend | Concurrency Model | Operational Overhead | Backup & PITR | Recommended Use Case |
 | --- | --- | --- | --- | --- |
-| **SQLite (`META_JOURNAL_MODE 'WAL'`)** | Multiple concurrent local readers + single writer with automatic conflict retry (**single-host only**; never over NFS/EFS) | **Zero** — embedded single file | File snapshot / copy after WAL checkpoint | **Local dev, CI pipelines, single-host embedded analytics** (default in this POC) |
+| **SQLite (`META_JOURNAL_MODE 'WAL'`)** | Multiple concurrent local readers + single writer with automatic conflict retry (**single-host only**; never over NFS/EFS) | **Zero** — embedded single file | File snapshot / copy after WAL checkpoint | **Local dev, local test runs, single-host embedded analytics** (default in this POC) |
 | **DuckDB file (`.ducklake`)** | Single-process only (exclusive file lock unless all processes attach `READ_ONLY`) | **Zero** — embedded single file | File snapshot / copy | Single-process notebooks and standalone batch scripts |
 | **PostgreSQL (12+)** | **Full remote multi-writer concurrency** with MVCC snapshots and OCC retries | Medium — managed RDS / Cloud SQL / HA cluster | **Native WAL archiving + Point-in-Time Recovery (PITR)** and standby failover | **Enterprise multi-writer production lakehouse** |
 | **MySQL (8+)** | Remote multi-writer (technically supported) | Medium | Native binlog PITR | **Not recommended** due to known DuckDB MySQL connector caveats |

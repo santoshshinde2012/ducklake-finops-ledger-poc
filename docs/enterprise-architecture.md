@@ -123,7 +123,7 @@ Run maintenance asynchronously via `ducklake-finops maintain` (or DuckLake `CHEC
 ## 7. Observability & Operational Runbooks
 
 - **Structured JSON Logs:** Enable `--json-logs` (or `DUCKLAKE_JSON_LOGS=true`) to emit correlation-ID-tagged JSON events (`run.started`, `catalog.initialized`, `scenario.completed`, `run.completed`) with monotonic `elapsed_ms` latencies.
-- **Audit Manifests:** Every run writes `run_manifest.json` preserving 4-decimal `DECIMAL(18, 4)` precision, correlation ID, scenario metrics, and post-run health status for CI/CD gates and compliance archiving.
+- **Audit Manifests:** Every run writes `run_manifest.json` preserving 4-decimal `DECIMAL(18, 4)` precision, correlation ID, scenario metrics, and post-run health status for local pre-merge quality gates and compliance archiving.
 - **Health Probe:** `ducklake-finops health` attaches in `READ_ONLY` mode and verifies active snapshots, non-empty ledger tables, Parquet file counts, delete-file debt, quarantine queue depth, and adjustment counts.
 
 ### Failure Modes & Runbooks

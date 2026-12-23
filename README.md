@@ -5,23 +5,21 @@
 [![DuckDB](https://img.shields.io/badge/DuckDB-2.0.1-FFF000?logo=duckdb&logoColor=black)](https://duckdb.org/)
 [![DuckLake](https://img.shields.io/badge/DuckLake-1.1-0F3F7D)](https://ducklake.select/)
 
-A production-ready, zero-JVM enterprise reference POC built on **DuckLake 1.1** and **DuckDB 2.0.1**. It models a relatable **Cloud FinOps Billing Ledger** (`finops.usage_events`, `finops.team_budgets`, `finops.quarantined_events`, and `finops.billing_adjustments`) using exact **`DECIMAL(18, 4)`** arithmetic and verifies **eight** production lakehouse guarantees end to end — including every real-world gotcha reported by practitioners on DuckLake and FinOps forums.
+A zero-JVM lakehouse proof of concept on **DuckLake 1.1** and **DuckDB 2.0.1** that runs a **Cloud FinOps Billing Ledger** through eight production guarantees, all verified locally with one command.
 
----
+## The Problem
 
-## Why This Matters
-
-Lakehouse billing pipelines rarely fail on raw compute — they fail on floating-point rounding drift, duplicate export re-deliveries, metadata sprawl, small-file explosions, orphan files from crashed writes, and reader/writer contention:
+Lakehouse billing pipelines rarely fail on raw compute. They fail on smaller things that are easy to miss:
 
 - **Penny drift:** Binary `DOUBLE` columns silently drift cents to dollars across large cloud billing rollups.
-- **Dirty & replayed exports:** Without pre-commit contracts, idempotent replay guards, and append-only credit adjustments, re-delivered exports double-charge teams or mutate closed invoices.
-- **Storage & concurrency debt:** Micro-batch writes fragment Parquet storage, crashed writes leave untracked orphan files, and unpinned readers collide with live writers.
+- **Dirty and replayed exports:** Without pre-commit contracts, idempotent replay guards, and append-only credit adjustments, re-delivered exports double-charge teams or mutate closed invoices.
+- **Storage and concurrency debt:** Micro-batch writes fragment Parquet storage, crashed writes leave untracked orphan files, and unpinned readers collide with live writers.
 
-**DuckLake 1.1** keeps **data in open Parquet files** and moves **all lakehouse metadata into a real SQL database** (SQLite WAL locally, PostgreSQL in production). Every capability in this repository runs locally with zero Docker and zero paid API keys.
+**DuckLake 1.1** keeps **data in open Parquet files** and moves **all lakehouse metadata into a real SQL database** (SQLite WAL locally, PostgreSQL for multi-writer production). This POC checks whether that design holds up for a billing ledger, using exact **`DECIMAL(18, 4)`** arithmetic across four tables: `finops.usage_events`, `finops.team_budgets`, `finops.quarantined_events`, and `finops.billing_adjustments`.
 
 ---
 
-## Enterprise Architecture
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -49,7 +47,93 @@ flowchart LR
     DL --> OBS["Structured JSON Logs + run_manifest.json<br/>+ Rich CLI (run / health / maintain / verify)"]
 ```
 
-See [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) for the PostgreSQL + S3/GCS production blueprint and [`docs/production-pitfalls.md`](docs/production-pitfalls.md) for the full forum-backed problem-to-mitigation matrix.
+The eight scenarios are described in the results table below. See [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) for the PostgreSQL + S3/GCS production blueprint and [`docs/production-pitfalls.md`](docs/production-pitfalls.md) for the full forum-backed problem-to-mitigation matrix.
+
+---
+
+## Prerequisites and Local Setup
+
+| Requirement | Needed for | Notes |
+| --- | --- | --- |
+| Python 3.11 or newer | Everything | `make setup` creates the virtual environment with Python 3.13 |
+| [uv](https://docs.astral.sh/uv/) | `make setup` | Or use plain `python3 -m venv` and `pip` (see below) |
+| make | Convenience targets | Every target also has a direct command listed below |
+| Java | Not needed | DuckDB and DuckLake run without a JVM |
+| Docker and Docker Compose | Optional | Only for the containerized SQLite or PostgreSQL 16 profile |
+
+From a fresh clone:
+
+```bash
+git clone https://github.com/santoshshinde2012/ducklake-finops-ledger-poc.git
+cd ducklake-finops-ledger-poc
+make setup
+```
+
+Without `make` and `uv`:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+```
+
+---
+
+## Run End to End Locally
+
+One command runs the eight scenarios, the catalog health check, the four empirical benchmarks, the 5k/25k/50k scale experiments, the schema time-travel parity check, and the credit replay guard:
+
+```bash
+make all
+# same as: .venv/bin/python scripts/run_all.py
+# same as: .venv/bin/ducklake-finops e2e
+```
+
+Verified summary output (exit code `0`):
+
+```text
+================================================================
+DuckLake 1.1 FinOps Billing Ledger — End-to-End Summary [PASS]
+================================================================
+  Enterprise scenarios : 8/8 passed
+  Catalog health check : healthy
+  Empirical benchmarks : 4 suites completed
+  Scale compaction     : 3 tiers verified equal
+  Schema time-travel   : PASS
+  Credit replay guard  : PASS
+  Elapsed time         : 12.86s
+  Manifest JSON        : .artifacts/run_manifest.json
+  Benchmarks JSON      : .artifacts/benchmarks.json
+  Deep experiments JSON: .artifacts/deep_experiments.json
+================================================================
+```
+
+Elapsed time varies by machine.
+
+### Individual steps
+
+| Command | Direct equivalent | What it does |
+| --- | --- | --- |
+| `make run` | `.venv/bin/ducklake-finops run` | Runs the eight enterprise scenarios and writes `.artifacts/run_manifest.json` |
+| `make health` | `.venv/bin/ducklake-finops health` | Read-only catalog health check (row, file, and quarantine counts) |
+| `make maintain` | `.venv/bin/ducklake-finops maintain` | Storage lifecycle maintenance: rewrite, merge, expire, cleanup |
+| `make benchmark` | `.venv/bin/ducklake-finops benchmark` then `scale-benchmark` | Four empirical benchmarks plus the 5k/25k/50k scale experiments |
+| `make deep-experiments` | `.venv/bin/ducklake-finops scale-benchmark --tiers 5000,25000,50000 --batches 50` | Scale compaction, schema time-travel parity, and credit guard only |
+| `make verify` | `ruff check .`, `ruff format --check .`, `mypy --strict src tests`, `pytest` | Local lint, strict typing, and test gate |
+| `make test` | `.venv/bin/pytest -v --cov=ducklake_finops` | Test suite with coverage (28 tests) |
+| `make snapshots` | `.venv/bin/ducklake-finops snapshot --output-dir docs/images` | Re-renders the terminal snapshots in `docs/images/` |
+| `make clean` | `rm -rf .artifacts ...` | Removes generated catalogs, reports, and tool caches |
+
+### Optional Docker and PostgreSQL profile
+
+Local runs need **no Docker**. To run the containerized ledger or try the multi-writer **PostgreSQL 16** catalog profile:
+
+```bash
+# Default containerized SQLite WAL run
+docker compose up --build --abort-on-container-exit finops-ledger
+
+# Multi-writer PostgreSQL catalog profile
+docker compose --profile postgres up --build --abort-on-container-exit
+```
 
 ---
 
@@ -91,7 +175,7 @@ Every snapshot below is rendered directly from live `ducklake-finops snapshot` t
 
 ![DuckLake 1.1 Live Empirical Benchmark Suite](docs/images/06-benchmarks.png)
 
-*Live measurements on DuckDB 2.0.1 + DuckLake 1.1: Data Inlining absorbs 50 micro-batches with **0** tiny Parquet files vs **50** files (84,249 bytes); `ducklake_merge_adjacent_files` cuts scan I/O from **50 → 1** file (**26.5%** faster median query); partition pruning skips **5 of 6** files (**83.3%** I/O reduction); and SQL catalog lookups across **54** snapshots complete in **4.87 ms**.*
+*Live measurements on DuckDB 2.0.1 + DuckLake 1.1: Data Inlining absorbs 50 micro-batches with **0** tiny Parquet files vs **50** files (84,249 bytes); `ducklake_merge_adjacent_files` cuts scan I/O from **50 → 1** file; partition pruning skips **5 of 6** files (**83.3%** I/O reduction); and SQL catalog lookups across **54** snapshots stay in single-digit milliseconds.*
 
 ---
 
@@ -110,6 +194,43 @@ Every snapshot below is rendered directly from live `ducklake-finops snapshot` t
 
 ---
 
+## Verified Local Benchmarks and Trade-Offs
+
+All numbers below come from live local runs of `make all` with DuckDB 2.0.1 and a SQLite WAL metadata catalog. File counts, byte sizes, row counts, and money totals are stable across runs. Millisecond timings and speedups change from run to run and from machine to machine, so treat them as indicative.
+
+### Empirical Benchmark Suite (`make benchmark`)
+
+| Benchmark | Workload | Verified result |
+| --- | --- | --- |
+| Data inlining | 50 micro-batches, 250 rows | Inlining on: **0** Parquet files. Inlining off: **50** Parquet files (84,249 bytes) |
+| Compaction | 50 small Parquet files | `ducklake_merge_adjacent_files` reduces **50 -> 1** file, and the scan reads **50 -> 1** file |
+| Partition pruning | 6 `billing_cycle` partitions | Filtered scan reads **1 of 6** files (5 of 6 partitions skipped, 83.3% fewer files read) |
+| Catalog latency | 54 snapshots | Snapshot listing answered in single-digit milliseconds |
+
+### Multi-Scale Micro-Batch Compaction (50 Micro-Batches per Tier)
+
+| Scale Tier | Uncompacted Files | Uncompacted Bytes | Inlined + Compacted Files | Compacted Bytes | File Reduction | Rows Equal |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 5,000 rows (50 x 100) | 50 | 150,783 B | 1 | 45,707 B | 98.0% | Yes |
+| 25,000 rows (50 x 500) | 50 | 261,183 B | 1 | 208,449 B | 98.0% | Yes |
+| 50,000 rows (50 x 1,000) | 50 | 366,533 B | 1 | 411,769 B | 98.0% | Yes |
+
+Across local runs, the compacted table answered the median aggregate query about 1.1x to 1.3x faster than the 50-file table.
+
+### Zero-Rewrite Schema Evolution, Time-Travel Parity and Credit Guard
+
+| Experiment | Verified Outcome |
+| --- | --- |
+| Schema evolution (`ADD COLUMN cost_center VARCHAR`) | Snapshot `3 -> 4`; prior Parquet files untouched (0 bytes rewritten); `AT (VERSION => 3)` returns 1,000 rows without `cost_center` and exact spend `$27,625.0000`; latest snapshot returns 1,250 rows (1,000 `NULL`, 250 populated) with identical prior spend `$27,625.0000`. |
+| Idempotent replay and credit adjustment guard | 100/100 duplicate billing replays blocked; duplicate credit note (`adjustment_id = 9001`, `-$125.5000`) committed strictly once; exact `DECIMAL(18,4)` net ledger `$13,812.5000 - $125.5000 = $13,687.0000`. |
+
+### Architectural Trade-Offs
+
+- **SQL catalog vs file-based metadata logs (Iceberg / Delta):** Moving table metadata into SQL tables turns multi-table ACID commits and metadata lookups into ordinary SQL transactions, and concurrent commits are resolved by primary-key collisions on `ducklake_snapshot.snapshot_id` without rewriting Parquet files. The trade-off is a hard runtime dependency on a transactional SQL database (PostgreSQL 12+ for multi-writer production; SQLite is single-writer).
+- **Inlining threshold tuning:** At 100 to 500 rows per batch, inlining plus flushing cuts both file count (98.0%) and storage bytes (about 20% to 70%). At 1,000 rows per batch, inlining into SQLite adds ingest time and the compacted table ends up slightly larger on disk (411,769 B vs 366,533 B), so larger batches should land directly as Parquet and rely on scheduled compaction.
+
+---
+
 ## SOLID Architecture
 
 | Principle | How It Is Applied | Exact Modules & Protocols |
@@ -122,98 +243,82 @@ Every snapshot below is rendered directly from live `ducklake-finops snapshot` t
 
 ---
 
-## Quickstart
+## Budget and Compute Requirements
 
-```bash
-# 1. Create virtual environment and install dependencies
-make setup
-
-# 2. Run the complete end-to-end workflow (scenarios + empirical & scale benchmarks)
-make all
-# or directly: .venv/bin/python scripts/run_all.py
-
-# 2. Run full quality gate: ruff lint + format, mypy --strict, pytest + coverage
-make verify
-
-# 3. Execute all 8 enterprise scenarios and write .artifacts/run_manifest.json
-make run
-
-# 4. Run read-only operational health check against the catalog
-make health
-
-# 5. Run full storage lifecycle maintenance (rewrite, merge, expire, cleanup)
-make maintain
-
-# 6. Run live empirical benchmarks (inlining, compaction, pruning, catalog)
-make benchmark
-
-# 7. Regenerate all 5 scenario PNG snapshots in docs/images/
-make snapshots
-```
-
----
-
-## Production Deployment (Optional Docker & PostgreSQL Profile)
-
-Local runs require **zero Docker**. To run the containerized ledger or test the multi-writer **PostgreSQL** catalog profile:
-
-```bash
-# Default containerized SQLite WAL run
-docker compose up --build --abort-on-container-exit finops-ledger
-
-# Multi-writer enterprise PostgreSQL catalog profile
-docker compose --profile postgres up --build --abort-on-container-exit
-```
-
----
-
-## Budget & Compute Needs
-
-| Resource | Local Development | Production Reference (PostgreSQL + S3) |
+| Resource | Local Run | Production Reference (PostgreSQL + S3) |
 | --- | --- | --- |
-| Compute | Laptop / Linux workstation (1+ CPU, 512 MB RAM) — **USD 0** | Stateless container workers (2 vCPU, 2–4 GB RAM) |
-| Metadata Catalog | Embedded SQLite WAL — **USD 0** | Managed PostgreSQL (HA primary + standby) |
-| Data Storage | Local Parquet files (< 5 MB) — **USD 0** | S3 / GCS / MinIO encrypted Parquet buckets |
-| Paid API Keys | None — **USD 0** | None — **USD 0** |
+| Compute | Laptop or Linux workstation (1+ CPU, 512 MB RAM) | Stateless container workers (2 vCPU, 2 to 4 GB RAM) |
+| Metadata catalog | Embedded SQLite WAL | Managed PostgreSQL (HA primary + standby) |
+| Data storage | Local Parquet files (under 5 MB) | S3 / GCS / MinIO encrypted Parquet buckets |
+| Paid API keys | None | None |
+| Cost | **USD 0** | Infrastructure cost only |
 
 ---
+
+## Repository Structure
+
+```text
+.
+├── .github/FUNDING.yml              GitHub Sponsors and Buy Me a Coffee links
+├── .gitignore                       Ignored local environments, outputs, and caches
+├── README.md                        This guide
+├── Dockerfile                       Container image for the ledger CLI
+├── docker-compose.yml               SQLite service and optional PostgreSQL 16 profile
+├── Makefile                         Local setup, run, benchmark, test, and clean targets
+├── pyproject.toml                   Project metadata and dependencies
+├── scripts/
+│   └── run_all.py                   Single-command end-to-end runner
+├── docs/
+│   ├── benchmarks.md                Empirical benchmark details
+│   ├── enterprise-architecture.md   PostgreSQL + S3/GCS production blueprint
+│   ├── production-pitfalls.md       Pitfall-to-mitigation matrix
+│   ├── research-notes.md            DuckLake, Iceberg, and Delta comparison notes
+│   └── images/                      Six terminal snapshots from live runs
+│       ├── 01-acid-and-time-travel.png
+│       ├── 02-schema-and-inlining.png
+│       ├── 03-lifecycle-and-isolation.png
+│       ├── 04-replay-and-resilience.png
+│       ├── 05-scorecard-and-health.png
+│       └── 06-benchmarks.png
+├── src/ducklake_finops/
+│   ├── cli.py                       ducklake-finops command-line entry point
+│   ├── config.py                    Typed configuration
+│   ├── container.py                 Composition root
+│   ├── e2e.py                       End-to-end orchestration and summary
+│   ├── runner.py                    Scenario runner
+│   ├── benchmarks/                  Empirical benchmark suite and scale experiments
+│   ├── catalog/                     DuckLake store and retry policy
+│   ├── contracts/                   Pre-commit contract validator
+│   ├── data/                        Synthetic FinOps generator
+│   ├── domain/                      Immutable models and Protocol interfaces
+│   ├── observability/               Structured JSON logging
+│   ├── reporting/                   Console renderer and manifest exporter
+│   └── scenarios/                   One module per enterprise scenario (01 to 08)
+└── tests/                           Unit, scenario, benchmark, and end-to-end tests
+```
 
 ## Further Documentation
 
-- [`docs/benchmarks.md`](docs/benchmarks.md) — Repeatable live empirical benchmark results (data inlining, compaction, partition pruning, and catalog latency).
-- [`docs/production-pitfalls.md`](docs/production-pitfalls.md) — Real-world DuckLake and FinOps pitfalls mapped to live-verified mitigations.
-- [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md) — PostgreSQL + S3/GCS topology, configuration reference, concurrency model, maintenance cadence, encryption boundaries, and runbooks.
-- [`docs/research-notes.md`](docs/research-notes.md) — Candidate evaluation, DuckLake 1.1 vs. Apache Iceberg v3 vs. Delta Lake 4.0 comparison, engine interoperability matrix, and catalog backend analysis.
+- [`docs/benchmarks.md`](docs/benchmarks.md): repeatable empirical benchmark results (data inlining, compaction, partition pruning, and catalog latency).
+- [`docs/production-pitfalls.md`](docs/production-pitfalls.md): real-world DuckLake and FinOps pitfalls mapped to live-verified mitigations.
+- [`docs/enterprise-architecture.md`](docs/enterprise-architecture.md): PostgreSQL + S3/GCS topology, configuration reference, concurrency model, maintenance cadence, encryption boundaries, and runbooks.
+- [`docs/research-notes.md`](docs/research-notes.md): DuckLake 1.1 vs. Apache Iceberg v3 vs. Delta Lake 4.0 comparison, engine interoperability matrix, and catalog backend analysis.
 
 ---
 
-## Verified Scale & Parity Experiments
+## Local Troubleshooting and Cleanup
 
-All numbers below come from live runs of `ducklake-finops scale-benchmark` using DuckDB 2.0.1 and a SQLite WAL metadata catalog.
-
-### Multi-Scale Micro-Batch Compaction (50 Micro-Batches per Tier)
-
-| Scale Tier | Uncompacted Files | Uncompacted Bytes | Uncompacted Query (median) | Inlined + Compacted Files | Compacted Bytes | Compacted Query (median) | File Reduction | Query Speedup |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5,000 rows (50 × 100) | 50 | 150,783 B | 8.285 ms | 1 | 45,707 B | 7.469 ms | 98.0% | 1.11× |
-| 25,000 rows (50 × 500) | 50 | 261,183 B | 9.620 ms | 1 | 208,449 B | 8.422 ms | 98.0% | 1.14× |
-| 50,000 rows (50 × 1,000) | 50 | 366,533 B | 9.101 ms | 1 | 411,769 B | 6.831 ms | 98.0% | 1.33× |
-
-### Zero-Rewrite Schema Evolution, Time-Travel Parity & Credit Guard
-
-| Experiment | Verified Outcome |
+| Issue | What to do |
 | --- | --- |
-| Schema evolution (`ADD COLUMN cost_center VARCHAR`) | Snapshot `3 -> 4`; prior Parquet files untouched (0 bytes rewritten); `AT (VERSION => 3)` returns 1,000 rows without `cost_center` and exact spend `$27,625.0000`; latest snapshot returns 1,250 rows (1,000 `NULL`, 250 populated) with identical prior spend `$27,625.0000`. |
-| Idempotent replay & credit adjustment guard | 100/100 duplicate billing replays blocked; duplicate credit note (`adjustment_id = 9001`, `-$125.5000`) committed strictly once; exact `DECIMAL(18,4)` net ledger `$13,812.5000 - $125.5000 = $13,687.0000`. |
+| Start from a clean state | `make clean` removes `.artifacts/` (catalogs, Parquet files, manifests) and tool caches |
+| Leftover catalog or lock from an interrupted run | `make clean`, then run again; each run rebuilds its own catalog under `.artifacts/` |
+| `ducklake-finops: command not found` | Activate the environment (`source .venv/bin/activate`) or call `.venv/bin/ducklake-finops` |
+| `make setup` cannot find `uv` | Use the `python3 -m venv` and `pip` steps above |
+| Docker PostgreSQL profile fails on port 5432 | Another PostgreSQL is using 5432; stop it or change the host port in `docker-compose.yml` |
+| Remove Docker state | `docker compose --profile postgres down -v` |
 
-### Architectural Trade-Offs
+---
 
-- **SQL catalog vs file-based metadata logs (Iceberg / Delta):** Moving table metadata into SQL tables turns multi-table ACID commits and metadata lookups into ordinary SQL transactions and resolves concurrent commits via primary-key collisions on `ducklake_snapshot.snapshot_id` without rewriting Parquet files. The trade-off is a hard runtime dependency on a transactional SQL database (PostgreSQL 12+ for multi-writer production; SQLite is single-writer).
-- **Inlining threshold tuning:** At 100–500 rows/batch, inlining + flushing cuts both file count (98.0%) and storage bytes (20–70%). At 1,000 rows/batch, inlining into SQLite adds ingest latency (763.8 ms vs 1,109.4 ms), so larger batches should land directly as Parquet and rely on scheduled compaction.
+## Support
 
-### How to Run the Deep Experiments
-
-```bash
-ducklake-finops scale-benchmark --tiers 5000,25000,50000 --batches 50 --json-out .artifacts/deep_experiments.json
-pytest -q
-```
+If this project helps you, you can support the work on [Buy Me a Coffee](https://buymeacoffee.com/santoshshin) or through [GitHub Sponsors](https://github.com/sponsors/santoshshinde2012).
