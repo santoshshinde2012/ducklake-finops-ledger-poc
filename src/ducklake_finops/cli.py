@@ -10,6 +10,7 @@ from ducklake_finops.benchmarks.scale_experiments import DeepExperimentSuite
 from ducklake_finops.benchmarks.suite import DuckLakeBenchmarkSuite
 from ducklake_finops.config import LedgerConfig
 from ducklake_finops.container import ApplicationContainer
+from ducklake_finops.e2e import EndToEndOrchestrator
 from ducklake_finops.reporting.console_renderer import RichConsoleRenderer
 
 
@@ -115,6 +116,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to write measured deep experiment JSON report.",
     )
 
+    e2e_cmd = sub.add_parser(
+        "e2e",
+        help="Run full E2E workflow: scenarios, empirical benchmarks, and scale experiments.",
+    )
+    _add_common_args(e2e_cmd)
+    e2e_cmd.add_argument(
+        "--tiers",
+        type=str,
+        default="5000,25000,50000",
+        help="Comma-separated row counts for scale compaction tiers.",
+    )
+    e2e_cmd.add_argument(
+        "--batches",
+        type=int,
+        default=50,
+        help="Number of micro-batches per scale tier.",
+    )
+    e2e_cmd.add_argument(
+        "--summary-out",
+        type=Path,
+        default=Path(".artifacts/e2e_summary.json"),
+        help="Path to write consolidated E2E JSON summary.",
+    )
+
     snap_cmd = sub.add_parser(
         "snapshot",
         help="Run all 6 scenarios and export live terminal output as 4 crisp PNG snapshots.",
@@ -166,14 +191,25 @@ def main(argv: list[str] | None = None) -> int:
             renderer.export_benchmark_snapshot(bench_report, args.output_png)
         return 0
 
+    if args.command == "e2e":
+        tiers = tuple(int(x.strip()) for x in str(args.tiers).split(",") if x.strip())
+        orchestrator = EndToEndOrchestrator(
+            config=config,
+            scale_tiers=tiers,
+            batch_count=int(args.batches),
+        )
+        summary = orchestrator.run(summary_out=args.summary_out)
+        print(summary.format_report())
+        return 0 if summary.all_passed else 1
+
     if args.command == "scale-benchmark":
         tiers = tuple(int(x.strip()) for x in str(args.tiers).split(",") if x.strip())
-        suite = DeepExperimentSuite(
+        deep_suite = DeepExperimentSuite(
             work_dir=args.work_dir / "deep_experiments",
             scale_tiers=tiers,
             batch_count=int(args.batches),
         )
-        deep_report = suite.run_all(json_out=args.json_out)
+        deep_report = deep_suite.run_all(json_out=args.json_out)
         print(deep_report.to_json())
         return 0
 

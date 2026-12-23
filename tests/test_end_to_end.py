@@ -52,3 +52,29 @@ def test_cli_snapshot_renders_five_pngs(tmp_path: Path) -> None:
     for path in expected:
         assert path.exists()
         assert path.stat().st_size > 10_000
+
+
+def test_cli_e2e_runs_all_stages_and_writes_summary(tmp_path: Path) -> None:
+    work_dir = tmp_path / "artifacts" / "lakehouse"
+    summary_out = tmp_path / "artifacts" / "e2e_summary.json"
+    exit_code = main(
+        [
+            "e2e",
+            "--work-dir",
+            str(work_dir),
+            "--tiers",
+            "100,200",
+            "--batches",
+            "5",
+            "--summary-out",
+            str(summary_out),
+        ]
+    )
+    assert exit_code == 0
+    payload = json.loads(summary_out.read_text(encoding="utf-8"))
+    assert payload["all_passed"] is True
+    assert payload["scenarios_passed"] == payload["scenarios_total"] == 8
+    assert payload["catalog_healthy"] is True
+    assert payload["scale_tiers_verified"] == 2
+    assert payload["schema_evolution_parity"] is True
+    assert payload["idempotent_credit_guard_passed"] is True
